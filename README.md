@@ -17,12 +17,14 @@ An AI receptionist for small businesses. It answers the phone, books appointment
 
 ## Put it online (Netlify only)
 
-Everything runs on Netlify: the website, the app (Netlify Functions), the database (Netlify DB) and the background jobs (a scheduled function every 10 minutes). `netlify.toml` holds all the settings, so there's no build setup to do.
+Everything runs on Netlify: the website, the app (Netlify Functions), the database (Netlify Database) and the background jobs (a scheduled function every 10 minutes). `netlify.toml` holds the settings, so there's no build setup to do.
 
 1. In Netlify: **Add new site → Import an existing project → GitHub**, pick `axl-receptionist`, and deploy.
-2. Add the database: **Extensions → Neon (Netlify DB)**, or run `npx netlify db init` in this folder. This sets `NETLIFY_DATABASE_URL`. Then **claim** the database (connect it to a free Neon account) when Netlify asks, or it's removed after 7 days.
-3. Add the settings below under **Site configuration → Environment variables**, then **Deploys → Trigger deploy**.
+2. The database is created automatically on the first deploy, and the tables in `netlify/database/migrations/` are applied on every deploy. Netlify Database uses your team's Netlify credits.
+3. Add the settings below under **Project configuration → Environment variables**, then **Deploys → Trigger deploy**.
 4. Open the site, create your own account with the email you put in `ADMIN_EMAILS`, and you'll see the **Owner** page.
+
+To change the database later, add a new file to `netlify/database/migrations/` (never edit one that's already been deployed).
 
 | Variable | What it's for |
 |---|---|
@@ -38,7 +40,7 @@ Before taking real customers:
 
 - **Texting rules (US):** register your Twilio number for A2P 10DLC in the Twilio console, or texts will be blocked.
 - **Legal:** the Terms and Privacy pages (`#/terms`, `#/privacy`) are a starting template. Have them reviewed, especially for call recording, AI disclosure and texting laws where you operate.
-- **Backups:** Netlify DB is a Neon Postgres database. Once claimed, Neon keeps a restore history; check its retention in your Neon account.
+- **Backups:** Netlify Database keeps snapshots; check the database page in your Netlify project.
 - **Time limits:** Netlify Functions stop after about 10 seconds. Phone replies and follow-up drafts fit in that. If a monthly report's AI summary takes longer, the figures are saved straight away and the summary appears a few minutes later.
 - Make a real test: sign up with a real card, connect a number, call it, text STOP to it, and cancel in Manage billing.
 
@@ -83,5 +85,6 @@ npm start              # http://localhost:3000
 | `scheduling.js` | Opening hours, free slots and bookings |
 | `reports.js` | Monthly statistics |
 | `plans.js` | The three plans |
-| `db.js` | Postgres database (Netlify DB online, a local copy on your computer) |
+| `db.js` | Postgres database (Netlify Database online, a local copy on your computer) |
+| `netlify/database/migrations/` | The database tables |
 | `public/` | The website (plain JavaScript, no build step) |

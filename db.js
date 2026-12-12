@@ -1,145 +1,44 @@
 // Database: Postgres.
-// On Netlify this is Netlify DB (NETLIFY_DATABASE_URL is set for you).
-// On your own computer, with no database URL set, a local Postgres (PGlite) is kept in ./data/pg.
+// On Netlify this is Netlify Database: Netlify creates it and applies the files in
+// netlify/database/migrations when the site deploys.
+// On your own computer a local Postgres (PGlite) is kept in ./data/pg, and the same
+// migration files are applied to it when the app starts.
 
-const DATABASE_URL = process.env.NETLIFY_DATABASE_URL || process.env.DATABASE_URL;
-const NOW = `to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')`; // same text format as before
+import fs from "node:fs";
+import path from "node:path";
 
-const SCHEMA = [
-  `CREATE TABLE IF NOT EXISTS users (
-    id SERIAL PRIMARY KEY,
-    email TEXT UNIQUE NOT NULL,
-    name TEXT NOT NULL,
-    password_hash TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT ${NOW}
-  )`,
-  `CREATE TABLE IF NOT EXISTS sessions (
-    token TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    expires_at TEXT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS password_resets (
-    token_hash TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    expires_at TEXT NOT NULL,
-    used INTEGER NOT NULL DEFAULT 0
-  )`,
-  `CREATE TABLE IF NOT EXISTS businesses (
-    id SERIAL PRIMARY KEY,
-    user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    industry TEXT DEFAULT '',
-    description TEXT DEFAULT '',
-    services TEXT DEFAULT '',
-    phone TEXT DEFAULT '',
-    timezone TEXT DEFAULT 'America/New_York',
-    hours TEXT NOT NULL,
-    slot_minutes INTEGER NOT NULL DEFAULT 60,
-    agent_name TEXT DEFAULT 'Ava',
-    agent_tone TEXT DEFAULT 'warm, professional and concise',
-    faq TEXT DEFAULT '',
-    auto_chase INTEGER NOT NULL DEFAULT 1,
-    chase_days INTEGER NOT NULL DEFAULT 2,
-    twilio_number TEXT DEFAULT '',
-    plan TEXT NOT NULL DEFAULT 'starter',
-    stripe_customer_id TEXT,
-    stripe_subscription_id TEXT,
-    subscription_status TEXT NOT NULL DEFAULT 'none',
-    current_period_end TEXT,
-    cancel_at_period_end INTEGER NOT NULL DEFAULT 0
-  )`,
-  `CREATE TABLE IF NOT EXISTS calls (
-    id SERIAL PRIMARY KEY,
-    business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-    source TEXT NOT NULL DEFAULT 'simulator',
-    caller_number TEXT DEFAULT '',
-    external_id TEXT DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'in_progress',
-    outcome TEXT DEFAULT '',
-    summary TEXT DEFAULT '',
-    messages TEXT NOT NULL DEFAULT '[]',
-    transcript TEXT NOT NULL DEFAULT '[]',
-    started_at TEXT NOT NULL DEFAULT ${NOW},
-    ended_at TEXT
-  )`,
-  `CREATE TABLE IF NOT EXISTS leads (
-    id SERIAL PRIMARY KEY,
-    business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    phone TEXT DEFAULT '',
-    email TEXT DEFAULT '',
-    interest TEXT DEFAULT '',
-    notes TEXT DEFAULT '',
-    source TEXT DEFAULT 'manual',
-    status TEXT NOT NULL DEFAULT 'new',
-    value DOUBLE PRECISION DEFAULT 0,
-    next_follow_up TEXT,
-    follow_up_count INTEGER NOT NULL DEFAULT 0,
-    sms_ok INTEGER NOT NULL DEFAULT 1,
-    opted_out INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT ${NOW}
-  )`,
-  `CREATE TABLE IF NOT EXISTS follow_ups (
-    id SERIAL PRIMARY KEY,
-    lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
-    business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-    channel TEXT NOT NULL DEFAULT 'sms',
-    message TEXT NOT NULL,
-    delivery TEXT NOT NULL DEFAULT 'logged',
-    created_at TEXT NOT NULL DEFAULT ${NOW}
-  )`,
-  `CREATE TABLE IF NOT EXISTS bookings (
-    id SERIAL PRIMARY KEY,
-    business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-    lead_id INTEGER REFERENCES leads(id) ON DELETE SET NULL,
-    customer_name TEXT NOT NULL,
-    customer_phone TEXT DEFAULT '',
-    customer_email TEXT DEFAULT '',
-    service TEXT DEFAULT '',
-    start_at TEXT NOT NULL,
-    end_at TEXT NOT NULL,
-    notes TEXT DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'confirmed',
-    source TEXT DEFAULT 'manual',
-    created_at TEXT NOT NULL DEFAULT ${NOW}
-  )`,
-  `CREATE TABLE IF NOT EXISTS reports (
-    id SERIAL PRIMARY KEY,
-    business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-    month TEXT NOT NULL,
-    stats TEXT NOT NULL,
-    narrative TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT ${NOW},
-    UNIQUE (business_id, month)
-  )`,
-  `CREATE INDEX IF NOT EXISTS calls_business ON calls (business_id, started_at)`,
-  `CREATE INDEX IF NOT EXISTS leads_business ON leads (business_id)`,
-  `CREATE INDEX IF NOT EXISTS bookings_business ON bookings (business_id, start_at)`,
-  `CREATE INDEX IF NOT EXISTS follow_ups_business ON follow_ups (business_id)`,
-];
+const MIGRATIONS_DIR = path.join(path.dirname(new URL(import.meta.url).pathname), "netlify/database/migrations");
+const onNetlify = () => Boolean(globalThis.Netlify || process.env.NETLIFY_DB_URL);
 
-export const SQL_NOW = NOW;
+/** Apply migration files not yet applied (local database only; Netlify does this itself on deploy). */
+async function applyMigrations(query) {
+  await query("CREATE TABLE IF NOT EXISTS local_migrations (name TEXT PRIMARY KEY)", []);
+  const done = new Set((await query("SELECT name FROM local_migrations", [])).map((r) => r.name));
+  const files = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort();
+  for (const file of files) {
+    const name = file.replace(/\.sql$/, "");
+    if (done.has(name)) continue;
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), "utf8");
+    for (const stmt of sql.split(/;\s*\n/).map((x) => x.replace(/^--.*$/gm, "").trim()).filter(Boolean)) await query(stmt, []);
+    await query("INSERT INTO local_migrations (name) VALUES ($1)", [name]);
+  }
+}
 
 let ready = null;
 function connect() {
   ready ||= (async () => {
-    let query;
-    if (DATABASE_URL) {
-      const { neon } = await import("@netlify/neon");
-      const sql = neon(DATABASE_URL);
-      query = (text, params) => sql.query(text, params);
-    } else if (process.env.AWS_LAMBDA_FUNCTION_NAME) {
-      throw new Error("No database connected. In Netlify, add Netlify DB to this site (it sets NETLIFY_DATABASE_URL), then redeploy.");
-    } else {
-      const fs = await import("node:fs");
-      const dir = process.env.DATA_DIR || "./data";
-      fs.mkdirSync(dir, { recursive: true });
-      const pkg = "@electric-sql/pglite"; // local only; kept out of the Netlify bundle
-      const { PGlite } = await import(pkg);
-      const pg = new PGlite(`${dir}/pg`);
-      query = async (text, params) => (await pg.query(text, params)).rows;
+    if (onNetlify()) {
+      const { getDatabase } = await import("@netlify/database");
+      const { pool } = getDatabase();
+      return async (text, params) => (await pool.query(text, params)).rows;
     }
-    for (const stmt of SCHEMA) await query(stmt, []);
+    const dir = process.env.DATA_DIR || "./data";
+    fs.mkdirSync(dir, { recursive: true });
+    const pkg = "@electric-sql/pglite"; // local only; kept out of the Netlify bundle
+    const { PGlite } = await import(pkg);
+    const pg = new PGlite(`${dir}/pg`);
+    const query = async (text, params) => (await pg.query(text, params)).rows;
+    await applyMigrations(query);
     return query;
   })();
   ready.catch(() => { ready = null; }); // try again next time if the database was unreachable
