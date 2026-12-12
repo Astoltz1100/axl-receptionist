@@ -61,24 +61,24 @@ async function ensureCustomer(business, user) {
   const customer = await stripe.customers.create({
     email: user.email, name: business.name, metadata: { business_id: String(business.id) },
   });
-  db.prepare("UPDATE businesses SET stripe_customer_id = ? WHERE id = ?").run(customer.id, business.id);
+  await db.prepare("UPDATE businesses SET stripe_customer_id = ? WHERE id = ?").run(customer.id, business.id);
   return customer.id;
 }
 
 function baseUrl(req) {
-  return process.env.PUBLIC_URL || `${req.protocol}://${req.get("host")}`;
+  return process.env.PUBLIC_URL || process.env.URL || `${req.protocol}://${req.get("host")}`;
 }
 
 /** Copy a Stripe subscription's state onto the business row. */
 async function syncSubscription(sub) {
   const businessId = Number(sub.metadata?.business_id) ||
-    db.prepare("SELECT id FROM businesses WHERE stripe_customer_id = ?").get(sub.customer)?.id;
+    (await db.prepare("SELECT id FROM businesses WHERE stripe_customer_id = ?").get(sub.customer))?.id;
   if (!businessId) return;
   const item = sub.items?.data?.[0];
   // The lookup key names the plan, so subscribers on an older price are still recognised after a price change.
   const plan = item ? (item.price.lookup_key?.match(/^axl_([a-z]+)_monthly_/)?.[1] || await planForPrice(item.price.id)) : null;
   const periodEnd = item?.current_period_end ?? sub.current_period_end;
-  db.prepare(`UPDATE businesses SET stripe_subscription_id = ?, subscription_status = ?, current_period_end = ?,
+  await db.prepare(`UPDATE businesses SET stripe_subscription_id = ?, subscription_status = ?, current_period_end = ?,
               cancel_at_period_end = ?, plan = COALESCE(?, plan) WHERE id = ?`).run(
     sub.id, sub.status, periodEnd ? new Date(periodEnd * 1000).toISOString() : null,
     sub.cancel_at_period_end ? 1 : 0, plan, businessId,
@@ -130,7 +130,7 @@ export function registerBillingRoutes(app, requireAuth, wrap) {
     const plan = req.body?.plan || req.business.plan;
     if (!PLANS.some((p) => p.id === plan)) return res.status(400).json({ error: "Unknown plan." });
     if (ACTIVE.includes(req.business.subscription_status)) return res.status(400).json({ error: "You already have an active subscription." });
-    db.prepare("UPDATE businesses SET plan = ? WHERE id = ?").run(plan, req.business.id);
+    await db.prepare("UPDATE businesses SET plan = ? WHERE id = ?").run(plan, req.business.id);
     const customer = await ensureCustomer(req.business, req.user);
     const session = await stripe.checkout.sessions.create({
       mode: "subscription",
@@ -159,7 +159,7 @@ export function registerBillingRoutes(app, requireAuth, wrap) {
     const plan = req.body?.plan;
     if (!PLANS.some((p) => p.id === plan)) return res.status(400).json({ error: "Unknown plan." });
     if (!BILLING_ENABLED) {
-      db.prepare("UPDATE businesses SET plan = ? WHERE id = ?").run(plan, req.business.id);
+      await db.prepare("UPDATE businesses SET plan = ? WHERE id = ?").run(plan, req.business.id);
       return res.json({ ok: true });
     }
     if (!req.business.stripe_subscription_id || !ACTIVE.includes(req.business.subscription_status)) {

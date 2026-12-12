@@ -19,16 +19,16 @@ function verifyPassword(password, stored) {
   return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
 }
 
-function createSession(res, userId) {
+async function createSession(res, userId) {
   const token = crypto.randomBytes(32).toString("hex");
   const expires = new Date(Date.now() + SESSION_DAYS * 864e5);
-  db.prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)").run(
+  await db.prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)").run(
     token, userId, expires.toISOString(),
   );
   res.cookie(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: Boolean(res.req?.secure) || process.env.NODE_ENV === "production",
     expires,
   });
 }
@@ -55,17 +55,17 @@ setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (v.eve
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 
 /** Create a one-hour password reset link for a user. */
-export function createResetLink(userId, baseUrl) {
+export async function createResetLink(userId, baseUrl) {
   const token = crypto.randomBytes(32).toString("hex");
-  db.prepare("INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
+  await db.prepare("INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
     .run(sha256(token), userId, new Date(Date.now() + 3600e3).toISOString());
   return `${baseUrl}/#/reset?token=${token}`;
 }
 
-export const baseUrlOf = (req) => process.env.PUBLIC_URL || `${req.protocol}://${req.get("host")}`;
+export const baseUrlOf = (req) => process.env.PUBLIC_URL || process.env.URL || `${req.protocol}://${req.get("host")}`;
 
 export function registerAuthRoutes(app) {
-  app.post("/api/auth/signup", rateLimit("signup", 10, 3600e3), (req, res) => {
+  app.post("/api/auth/signup", rateLimit("signup", 10, 3600e3), async (req, res) => {
     const { name, email, password, businessName, plan } = req.body || {};
     if (!PLANS.some((p) => p.id === plan)) return res.status(400).json({ error: "Choose a plan." });
     if (!name?.trim() || !businessName?.trim()) return res.status(400).json({ error: "Name and business name are required." });
@@ -73,35 +73,34 @@ export function registerAuthRoutes(app) {
     if ((password || "").length < 8) return res.status(400).json({ error: "Password must be at least 8 characters." });
 
     const normalized = email.trim().toLowerCase();
-    if (db.prepare("SELECT 1 FROM users WHERE email = ?").get(normalized)) {
+    if (await db.prepare("SELECT 1 FROM users WHERE email = ?").get(normalized)) {
       return res.status(409).json({ error: "An account with that email already exists." });
     }
-    const { lastInsertRowid: userId } = db
-      .prepare("INSERT INTO users (email, name, password_hash) VALUES (?, ?, ?)")
+    const { lastInsertRowid: userId } = await db.prepare("INSERT INTO users (email, name, password_hash) VALUES (?, ?, ?)")
       .run(normalized, name.trim(), hashPassword(password));
-    db.prepare("INSERT INTO businesses (user_id, name, hours, plan) VALUES (?, ?, ?, ?)").run(
+    await db.prepare("INSERT INTO businesses (user_id, name, hours, plan) VALUES (?, ?, ?, ?)").run(
       userId, businessName.trim(), JSON.stringify(DEFAULT_HOURS), plan,
     );
-    createSession(res, userId);
+    await createSession(res, userId);
     res.json({ ok: true });
   });
 
 
-  app.post("/api/auth/login", rateLimit("login", 10, 15 * 60e3), (req, res) => {
+  app.post("/api/auth/login", rateLimit("login", 10, 15 * 60e3), async (req, res) => {
     const { email, password } = req.body || {};
-    const user = db.prepare("SELECT * FROM users WHERE email = ?").get((email || "").trim().toLowerCase());
+    const user = await db.prepare("SELECT * FROM users WHERE email = ?").get((email || "").trim().toLowerCase());
     if (!user || !verifyPassword(password || "", user.password_hash)) {
       return res.status(401).json({ error: "Incorrect email or password." });
     }
-    createSession(res, user.id);
+    await createSession(res, user.id);
     res.json({ ok: true });
   });
 
   app.post("/api/auth/forgot", rateLimit("forgot", 5, 3600e3), async (req, res) => {
     const email = String(req.body?.email || "").trim().toLowerCase();
-    const user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+    const user = await db.prepare("SELECT * FROM users WHERE email = ?").get(email);
     if (user) {
-      const link = createResetLink(user.id, baseUrlOf(req));
+      const link = await createResetLink(user.id, baseUrlOf(req));
       const sent = await sendEmail({
         to: user.email,
         subject: "Reset your Axl Agency password",
@@ -113,39 +112,39 @@ export function registerAuthRoutes(app) {
     res.json({ ok: true });
   });
 
-  app.post("/api/auth/reset", rateLimit("reset", 10, 3600e3), (req, res) => {
+  app.post("/api/auth/reset", rateLimit("reset", 10, 3600e3), async (req, res) => {
     const { token, password } = req.body || {};
     if ((password || "").length < 8) return res.status(400).json({ error: "Password must be at least 8 characters." });
-    const row = db.prepare("SELECT * FROM password_resets WHERE token_hash = ?").get(sha256(String(token || "")));
+    const row = await db.prepare("SELECT * FROM password_resets WHERE token_hash = ?").get(sha256(String(token || "")));
     if (!row || row.used || new Date(row.expires_at) < new Date()) {
       return res.status(400).json({ error: "This reset link has expired or was already used. Ask for a new one." });
     }
-    db.prepare("UPDATE password_resets SET used = 1 WHERE token_hash = ?").run(row.token_hash);
-    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(password), row.user_id);
-    db.prepare("DELETE FROM sessions WHERE user_id = ?").run(row.user_id); // sign out everywhere else
-    createSession(res, row.user_id);
+    await db.prepare("UPDATE password_resets SET used = 1 WHERE token_hash = ?").run(row.token_hash);
+    await db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(password), row.user_id);
+    await db.prepare("DELETE FROM sessions WHERE user_id = ?").run(row.user_id); // sign out everywhere else
+    await createSession(res, row.user_id);
     res.json({ ok: true });
   });
 
-  app.post("/api/auth/logout", (req, res) => {
+  app.post("/api/auth/logout", async (req, res) => {
     const token = req.cookies?.[COOKIE];
-    if (token) db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
+    if (token) await db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
     res.clearCookie(COOKIE);
     res.json({ ok: true });
   });
 }
 
 /** Attaches req.user and req.business, or responds 401. */
-export function requireAuth(req, res, next) {
+export async function requireAuth(req, res, next) {
   const token = req.cookies?.[COOKIE];
   const row = token &&
-    db.prepare(
+    await db.prepare(
       `SELECT u.id, u.email, u.name, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`,
     ).get(token);
   if (!row || new Date(row.expires_at) < new Date()) {
     return res.status(401).json({ error: "Not signed in." });
   }
   req.user = { id: row.id, email: row.email, name: row.name };
-  req.business = getBusinessByUser(row.id);
+  req.business = await getBusinessByUser(row.id);
   next();
 }

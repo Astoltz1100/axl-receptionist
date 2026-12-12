@@ -30,25 +30,25 @@ const textOf = (content) => content.filter((b) => b.type === "text").map((b) => 
 
 // ---------------------------------------------------------------- leads
 
-export function upsertLead(business, { name, phone, email, interest, notes, source, status }) {
+export async function upsertLead(business, { name, phone, email, interest, notes, source, status }) {
   const existing =
-    (phone && db.prepare("SELECT * FROM leads WHERE business_id = ? AND phone = ?").get(business.id, phone)) ||
-    (email && db.prepare("SELECT * FROM leads WHERE business_id = ? AND lower(email) = lower(?)").get(business.id, email));
+    (phone && await db.prepare("SELECT * FROM leads WHERE business_id = ? AND phone = ?").get(business.id, phone)) ||
+    (email && await db.prepare("SELECT * FROM leads WHERE business_id = ? AND lower(email) = lower(?)").get(business.id, email));
   const chaseAt = nowLocal(business.timezone).slice(0, 10);
   if (existing) {
-    db.prepare(
+    await db.prepare(
       `UPDATE leads SET name = COALESCE(NULLIF(?, ''), name), phone = COALESCE(NULLIF(?, ''), phone),
        email = COALESCE(NULLIF(?, ''), email), interest = COALESCE(NULLIF(?, ''), interest),
-       notes = trim(notes || char(10) || ?), status = COALESCE(?, status) WHERE id = ?`,
+       notes = trim(notes || chr(10) || ?), status = COALESCE(?, status) WHERE id = ?`,
     ).run(name || "", phone || "", email || "", interest || "", notes || "", status ?? null, existing.id);
-    return db.prepare("SELECT * FROM leads WHERE id = ?").get(existing.id);
+    return await db.prepare("SELECT * FROM leads WHERE id = ?").get(existing.id);
   }
-  const { lastInsertRowid } = db.prepare(
+  const { lastInsertRowid } = await db.prepare(
     `INSERT INTO leads (business_id, name, phone, email, interest, notes, source, status, next_follow_up)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(business.id, name || "Unknown caller", phone || "", email || "", interest || "", notes || "",
     source || "manual", status || "new", status === "booked" ? null : chaseAt);
-  return db.prepare("SELECT * FROM leads WHERE id = ?").get(lastInsertRowid);
+  return await db.prepare("SELECT * FROM leads WHERE id = ?").get(lastInsertRowid);
 }
 
 // ---------------------------------------------------------------- phone agent
@@ -137,26 +137,26 @@ Current local date and time: ${nowLocal(business.timezone)} (${weekdayKey(nowLoc
 ${call.caller_number ? `Caller ID: ${call.caller_number}` : ""}`;
 }
 
-function runCallTool(business, call, name, input, state) {
+async function runCallTool(business, call, name, input, state) {
   switch (name) {
     case "check_availability": {
-      const slots = input.date ? freeSlots(business, input.date) : nextFreeSlots(business, 6);
+      const slots = input.date ? await freeSlots(business, input.date) : await nextFreeSlots(business, 6);
       return slots.length
         ? slots.map((s) => `${s} (${formatSlot(s)})`).join("\n")
         : "No openings for that date. Try another day.";
     }
     case "book_appointment": {
-      if (!isSlotFree(business, input.start)) return "That time is not available. Check availability again.";
-      const lead = upsertLead(business, {
+      if (!await isSlotFree(business, input.start)) return "That time is not available. Check availability again.";
+      const lead = await upsertLead(business, {
         name: input.name, phone: input.phone, email: input.email, interest: input.service,
         notes: `Booked by phone for ${formatSlot(input.start)}`, source: call.source === "phone" ? "phone call" : "simulator", status: "booked",
       });
-      const booking = createBooking(business, { ...input, leadId: lead.id, source: "ai_receptionist" });
+      const booking = await createBooking(business, { ...input, leadId: lead.id, source: "ai_receptionist" });
       state.outcome = "booked";
       return `Booked: #${booking.id} for ${input.name} on ${formatSlot(booking.start_at)}.`;
     }
     case "save_lead": {
-      const lead = upsertLead(business, { ...input, source: call.source === "phone" ? "phone call" : "simulator" });
+      const lead = await upsertLead(business, { ...input, source: call.source === "phone" ? "phone call" : "simulator" });
       state.outcome ||= "lead_captured";
       return `Lead saved (#${lead.id}).`;
     }
@@ -182,7 +182,7 @@ export async function callTurn(business, call, userText) {
   let reply;
   let messages;
   if (DEMO_MODE) {
-    const out = demoCallTurn(business, call, userText, state);
+    const out = await demoCallTurn(business, call, userText, state);
     reply = out.reply;
     messages = out.messages;
   } else {
@@ -201,12 +201,11 @@ export async function callTurn(business, call, userText) {
       if (text) spoken.push(text);
       const toolUses = response.content.filter((b) => b.type === "tool_use");
       if (response.stop_reason !== "tool_use" || !toolUses.length) break;
-      messages.push({
-        role: "user",
-        content: toolUses.map((t) => ({
-          type: "tool_result", tool_use_id: t.id, content: runCallTool(business, call, t.name, t.input, state),
-        })),
-      });
+      const results = [];
+      for (const t of toolUses) {
+        results.push({ type: "tool_result", tool_use_id: t.id, content: await runCallTool(business, call, t.name, t.input, state) });
+      }
+      messages.push({ role: "user", content: results });
       if (state.ended) {
         // Let the model finish its goodbye if it hasn't spoken yet.
         if (!spoken.length) continue;
@@ -217,7 +216,7 @@ export async function callTurn(business, call, userText) {
   }
 
   transcript.push({ role: "agent", text: reply });
-  db.prepare(
+  await db.prepare(
     `UPDATE calls SET messages = ?, transcript = ?, summary = ?, outcome = ?, status = ?, ended_at = ? WHERE id = ?`,
   ).run(JSON.stringify(messages), JSON.stringify(transcript), state.summary || "", state.outcome || "",
     state.ended ? "completed" : "in_progress", state.ended ? new Date().toISOString() : null, call.id);
@@ -226,7 +225,7 @@ export async function callTurn(business, call, userText) {
 
 /** Mark a call that was hung up mid-conversation as completed, with a summary. */
 export async function finalizeCall(business, callId) {
-  const call = db.prepare("SELECT * FROM calls WHERE id = ?").get(callId);
+  const call = await db.prepare("SELECT * FROM calls WHERE id = ?").get(callId);
   if (!call || call.status === "completed") return;
   const transcript = JSON.parse(call.transcript);
   let summary = "Caller hung up.";
@@ -242,14 +241,14 @@ export async function finalizeCall(business, callId) {
       summary = textOf(r.content) || summary;
     } catch (e) { console.error("summary failed", e.message); }
   }
-  db.prepare(`UPDATE calls SET status = 'completed', ended_at = ?, summary = COALESCE(NULLIF(summary, ''), ?), outcome = COALESCE(NULLIF(outcome, ''), 'other') WHERE id = ?`)
+  await db.prepare(`UPDATE calls SET status = 'completed', ended_at = ?, summary = COALESCE(NULLIF(summary, ''), ?), outcome = COALESCE(NULLIF(outcome, ''), 'other') WHERE id = ?`)
     .run(new Date().toISOString(), summary, callId);
 }
 
 // ---------------------------------------------------------------- lead chasing
 
 export async function draftFollowUp(business, lead) {
-  const history = db.prepare("SELECT channel, message, created_at FROM follow_ups WHERE lead_id = ? ORDER BY id").all(lead.id);
+  const history = await db.prepare("SELECT channel, message, created_at FROM follow_ups WHERE lead_id = ? ORDER BY id").all(lead.id);
   const channel = "sms";
   if (DEMO_MODE) {
     const first = lead.name.split(" ")[0];
@@ -313,7 +312,7 @@ ${JSON.stringify(stats, null, 2)}`,
 
 // ---------------------------------------------------------------- demo agent
 
-function demoCallTurn(business, call, userText, state) {
+async function demoCallTurn(business, call, userText, state) {
   const mem = JSON.parse(call.messages);
   const s = Array.isArray(mem) ? { step: "greet" } : mem;
   const t = (userText || "").trim();
@@ -342,9 +341,9 @@ function demoCallTurn(business, call, userText, state) {
     case "phone":
       s.phone = t.replace(/[^\d+]/g, "") || call.caller_number || "";
       if (s.intent === "book") {
-        s.slots = nextFreeSlots(business, 3);
+        s.slots = await nextFreeSlots(business, 3);
         if (!s.slots.length) {
-          upsertLead(business, { name: s.name, phone: s.phone, interest: s.interest, source: "simulator" });
+          await upsertLead(business, { name: s.name, phone: s.phone, interest: s.interest, source: "simulator" });
           state.outcome = "lead_captured";
           reply = "I'm sorry, we're fully booked right now. I've saved your details and someone will call you back. Goodbye!";
           state.ended = true; state.summary = `${s.name} wanted an appointment but none were free; saved as a lead.`;
@@ -353,7 +352,7 @@ function demoCallTurn(business, call, userText, state) {
           s.step = "slot";
         }
       } else {
-        upsertLead(business, { name: s.name, phone: s.phone, interest: s.interest, source: "simulator" });
+        await upsertLead(business, { name: s.name, phone: s.phone, interest: s.interest, source: "simulator" });
         state.outcome = "lead_captured";
         state.ended = true;
         state.summary = `${s.name} (${s.phone}) asked about: ${s.interest}. Saved as a lead for follow-up.`;
@@ -363,12 +362,12 @@ function demoCallTurn(business, call, userText, state) {
     case "slot": {
       const match = slotWords.find(([w]) => new RegExp(`\\b${w}\\b`, "i").test(t));
       const slot = match ? s.slots[match[1]] : null;
-      if (!slot || !isSlotFree(business, slot)) {
+      if (!slot || !await isSlotFree(business, slot)) {
         reply = "Sorry, which option was that? You can say one, two, or three.";
         break;
       }
-      const lead = upsertLead(business, { name: s.name, phone: s.phone, interest: s.interest, source: "simulator", status: "booked" });
-      createBooking(business, { name: s.name, phone: s.phone, service: s.interest, start: slot, leadId: lead.id, source: "ai_receptionist" });
+      const lead = await upsertLead(business, { name: s.name, phone: s.phone, interest: s.interest, source: "simulator", status: "booked" });
+      await createBooking(business, { name: s.name, phone: s.phone, service: s.interest, start: slot, leadId: lead.id, source: "ai_receptionist" });
       state.outcome = "booked"; state.ended = true;
       state.summary = `Booked ${s.name} (${s.phone}) for ${formatSlot(slot)}. Reason: ${s.interest}`;
       reply = `You're all set for ${formatSlot(slot)}. We look forward to seeing you, goodbye!`;

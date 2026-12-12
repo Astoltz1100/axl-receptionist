@@ -741,7 +741,7 @@ async function reportsPage(params) {
           ${stat("Lead conversion", s.leads.conversionRate + "%", `${s.followUps.total} follow-ups sent`)}
         </div>
         <div style="margin-top:20px"><div class="legend"><span>Calls</span><span class="b2">Bookings</span></div>${chart(s.daily)}</div>
-        <div class="report-body">${renderMd(r.narrative)}</div>
+        <div class="report-body">${r.narrative ? renderMd(r.narrative) : `<p class="muted">The written summary is being prepared and will appear here within about 10 minutes. The figures above are final.</p>`}</div>
       </div>`;
   }
 
@@ -901,7 +901,10 @@ async function loadMe() {
   return me;
 }
 
+let routeId = 0;
 async function route() {
+  const id = ++routeId;
+  const stale = () => id !== routeId; // the visitor has already moved on to another page
   const [path, query] = (location.hash.slice(1) || "/").split("?");
   const params = new URLSearchParams(query);
   document.getElementById("modal-root").innerHTML = "";
@@ -911,11 +914,15 @@ async function route() {
   if (path === "/terms" || path === "/privacy") return legalPage(path.slice(1));
   if (path === "/reset") return resetPage(params);
   if (!path.startsWith("/app")) {
-    if (await loadMe()) return go("/app");
+    const signedIn = await loadMe();
+    if (stale()) return;
+    if (signedIn) return go("/app");
     if (path === "/forgot") return forgotPage();
     return path === "/login" ? authPage("login") : path === "/signup" ? authPage("signup") : previewPage();
   }
-  if (!(await loadMe())) return go("/login");
+  const signedIn = await loadMe();
+  if (stale()) return;
+  if (!signedIn) return go("/login");
   const pages = { "": overviewPage, calls: callsPage, leads: leadsPage, bookings: bookingsPage, reports: reportsPage, settings: settingsPage, ...(me.user.isOwner ? { owner: ownerPage } : {}) };
   const key = path.replace(/^\/app\/?/, "");
   if (params.get("checkout") === "success" && params.get("session_id")) {
@@ -925,6 +932,7 @@ async function route() {
   }
   if (params.get("checkout") === "cancelled") toast("Checkout cancelled. You can pick a plan whenever you're ready.");
   await loadPlans();
+  if (stale()) return;
   if (me.billing.enabled && !me.billing.active && key !== "settings" && key !== "owner") return paywallPage();
   try { await (pages[key] || overviewPage)(params); }
   catch (e) { console.error(e); toast(e.message); }

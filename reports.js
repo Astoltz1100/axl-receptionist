@@ -7,21 +7,21 @@ function prevMonth(month) {
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
 }
 
-function counts(bid, month) {
-  const one = (sql) => db.prepare(sql).get(bid, month).n;
+async function counts(bid, month) {
+  const countOne = async (sql) => (await db.prepare(sql).get(bid, month)).n;
   return {
-    calls: one("SELECT COUNT(*) n FROM calls WHERE business_id = ? AND substr(started_at,1,7) = ?"),
-    leads: one("SELECT COUNT(*) n FROM leads WHERE business_id = ? AND substr(created_at,1,7) = ?"),
-    bookings: one("SELECT COUNT(*) n FROM bookings WHERE business_id = ? AND status != 'cancelled' AND substr(start_at,1,7) = ?"),
+    calls: await countOne("SELECT COUNT(*)::int n FROM calls WHERE business_id = ? AND substr(started_at,1,7) = ?"),
+    leads: await countOne("SELECT COUNT(*)::int n FROM leads WHERE business_id = ? AND substr(created_at,1,7) = ?"),
+    bookings: await countOne("SELECT COUNT(*)::int n FROM bookings WHERE business_id = ? AND status != 'cancelled' AND substr(start_at,1,7) = ?"),
   };
 }
 
-export function computeStats(business, month) {
+export async function computeStats(business, month) {
   const bid = business.id;
-  const calls = db.prepare("SELECT * FROM calls WHERE business_id = ? AND substr(started_at,1,7) = ?").all(bid, month);
-  const leads = db.prepare("SELECT * FROM leads WHERE business_id = ? AND substr(created_at,1,7) = ?").all(bid, month);
-  const bookings = db.prepare("SELECT * FROM bookings WHERE business_id = ? AND substr(start_at,1,7) = ?").all(bid, month);
-  const followUps = db.prepare("SELECT * FROM follow_ups WHERE business_id = ? AND substr(created_at,1,7) = ?").all(bid, month);
+  const calls = await db.prepare("SELECT * FROM calls WHERE business_id = ? AND substr(started_at,1,7) = ?").all(bid, month);
+  const leads = await db.prepare("SELECT * FROM leads WHERE business_id = ? AND substr(created_at,1,7) = ?").all(bid, month);
+  const bookings = await db.prepare("SELECT * FROM bookings WHERE business_id = ? AND substr(start_at,1,7) = ?").all(bid, month);
+  const followUps = await db.prepare("SELECT * FROM follow_ups WHERE business_id = ? AND substr(created_at,1,7) = ?").all(bid, month);
 
   const durations = calls.filter((c) => c.ended_at)
     .map((c) => (new Date(c.ended_at) - new Date(c.started_at.replace(" ", "T") + "Z")) / 1000)
@@ -75,7 +75,7 @@ export function computeStats(business, month) {
       total: followUps.length,
       leadsChased: new Set(followUps.map((f) => f.lead_id)).size,
     },
-    previousMonth: { month: prevMonth(month), ...counts(bid, prevMonth(month)) },
+    previousMonth: { month: prevMonth(month), ...(await counts(bid, prevMonth(month))) },
     daily,
   };
 }

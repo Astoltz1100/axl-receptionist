@@ -28,12 +28,12 @@ export function weekdayKey(dateStr) {
 }
 
 /** Free slot start times ('YYYY-MM-DDTHH:MM') on a date, based on hours and existing bookings. */
-export function freeSlots(business, dateStr) {
+export async function freeSlots(business, dateStr, preloaded) {
   const hours = JSON.parse(business.hours)[weekdayKey(dateStr)];
   if (!hours) return [];
   const len = business.slot_minutes || 60;
   const now = nowLocal(business.timezone);
-  const taken = db.prepare(
+  const taken = preloaded ?? await db.prepare(
     `SELECT start_at, end_at FROM bookings WHERE business_id = ? AND status != 'cancelled' AND substr(start_at,1,10) = ?`,
   ).all(business.id, dateStr);
 
@@ -49,18 +49,22 @@ export function freeSlots(business, dateStr) {
 }
 
 /** Next N free slots across the coming days. */
-export function nextFreeSlots(business, count = 6, fromDate) {
+export async function nextFreeSlots(business, count = 6, fromDate) {
   const out = [];
   let date = fromDate || nowLocal(business.timezone).slice(0, 10);
+  // One query for the whole 30-day window instead of one per day.
+  const taken = await db.prepare(
+    `SELECT start_at, end_at FROM bookings WHERE business_id = ? AND status != 'cancelled' AND start_at >= ? AND start_at < ?`,
+  ).all(business.id, date, addMinutes(date + "T00:00", 31 * 24 * 60).slice(0, 10));
   for (let i = 0; i < 30 && out.length < count; i++) {
-    out.push(...freeSlots(business, date));
+    out.push(...(await freeSlots(business, date, taken)));
     date = addMinutes(date + "T00:00", 24 * 60).slice(0, 10);
   }
   return out.slice(0, count);
 }
 
-export function isSlotFree(business, start) {
-  return freeSlots(business, start.slice(0, 10)).includes(start);
+export async function isSlotFree(business, start) {
+  return (await freeSlots(business, start.slice(0, 10))).includes(start);
 }
 
 export function formatSlot(local) {
@@ -70,11 +74,11 @@ export function formatSlot(local) {
   });
 }
 
-export function createBooking(business, { name, phone, email, service, start, notes, source, leadId }) {
+export async function createBooking(business, { name, phone, email, service, start, notes, source, leadId }) {
   const end = addMinutes(start, business.slot_minutes || 60);
-  const { lastInsertRowid } = db.prepare(
+  const { lastInsertRowid } = await db.prepare(
     `INSERT INTO bookings (business_id, lead_id, customer_name, customer_phone, customer_email, service, start_at, end_at, notes, source)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(business.id, leadId ?? null, name, phone || "", email || "", service || "", start, end, notes || "", source || "manual");
-  return db.prepare("SELECT * FROM bookings WHERE id = ?").get(lastInsertRowid);
+  return await db.prepare("SELECT * FROM bookings WHERE id = ?").get(lastInsertRowid);
 }

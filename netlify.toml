@@ -1,0 +1,31 @@
+# Netlify settings. Nothing to change here: connect the repository and deploy.
+[build]
+  command = "echo 'No build step needed'"
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"
+
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api/api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/twilio/*"
+  to = "/.netlify/functions/api/twilio/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/stripe/*"
+  to = "/.netlify/functions/api/stripe/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/healthz"
+  to = "/.netlify/functions/api/healthz"
+  status = 200
+  force = true

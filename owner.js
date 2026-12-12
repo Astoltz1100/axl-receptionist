@@ -15,11 +15,11 @@ function requireOwner(req, res, next) {
 }
 
 export function registerOwnerRoutes(app, wrap) {
-  app.get("/api/owner/businesses", requireAuth, requireOwner, (req, res) => {
+  app.get("/api/owner/businesses", requireAuth, requireOwner, async (req, res) => {
     const month = new Date().toISOString().slice(0, 7);
-    const rows = db.prepare(`
+    const rows = await db.prepare(`
       SELECT b.*, u.email, u.name AS owner_name, u.id AS user_id, u.created_at AS joined,
-        (SELECT COUNT(*) FROM calls c WHERE c.business_id = b.id AND c.source = 'phone' AND substr(c.started_at,1,7) = ?) AS phone_calls
+        (SELECT COUNT(*)::int FROM calls c WHERE c.business_id = b.id AND c.source = 'phone' AND substr(c.started_at,1,7) = ?) AS phone_calls
       FROM businesses b JOIN users u ON u.id = b.user_id ORDER BY b.id DESC`).all(month);
     res.json(rows.map((b) => ({
       id: b.id, name: b.name, email: b.email, owner_name: b.owner_name, user_id: b.user_id, joined: b.joined,
@@ -30,13 +30,13 @@ export function registerOwnerRoutes(app, wrap) {
 
   // Connect a Twilio number to a customer's business and point its webhooks at this site.
   app.post("/api/owner/businesses/:id/number", requireAuth, requireOwner, wrap(async (req, res) => {
-    const business = db.prepare("SELECT * FROM businesses WHERE id = ?").get(req.params.id);
+    const business = await db.prepare("SELECT * FROM businesses WHERE id = ?").get(req.params.id);
     if (!business) return res.status(404).json({ error: "Business not found." });
     const number = String(req.body?.number || "").replace(/[\s().-]/g, "");
     if (number && !/^\+[1-9]\d{7,14}$/.test(number)) {
       return res.status(400).json({ error: "Use the full number with country code, like +15551234567." });
     }
-    if (number && db.prepare("SELECT 1 FROM businesses WHERE twilio_number = ? AND id != ?").get(number, business.id)) {
+    if (number && await db.prepare("SELECT 1 FROM businesses WHERE twilio_number = ? AND id != ?").get(number, business.id)) {
       return res.status(400).json({ error: "That number is already assigned to another business." });
     }
 
@@ -56,13 +56,13 @@ export function registerOwnerRoutes(app, wrap) {
     } else if (number) {
       note = "Saved. Twilio isn't connected yet, so set the number's webhooks in Twilio yourself.";
     }
-    db.prepare("UPDATE businesses SET twilio_number = ? WHERE id = ?").run(number, business.id);
+    await db.prepare("UPDATE businesses SET twilio_number = ? WHERE id = ?").run(number, business.id);
     res.json({ ok: true, note });
   }));
 
-  app.post("/api/owner/users/:id/reset-link", requireAuth, requireOwner, (req, res) => {
-    const user = db.prepare("SELECT id FROM users WHERE id = ?").get(req.params.id);
+  app.post("/api/owner/users/:id/reset-link", requireAuth, requireOwner, async (req, res) => {
+    const user = await db.prepare("SELECT id FROM users WHERE id = ?").get(req.params.id);
     if (!user) return res.status(404).json({ error: "User not found." });
-    res.json({ link: createResetLink(user.id, baseUrlOf(req)) });
+    res.json({ link: await createResetLink(user.id, baseUrlOf(req)) });
   });
 }
