@@ -1,0 +1,32 @@
+# Render Blueprint: New > Blueprint, pick this repository, then fill in the secret values.
+services:
+  - type: web
+    name: axl-agency
+    runtime: node
+    plan: starter            # a paid plan is needed for the disk below
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    disk:
+      name: axl-data
+      mountPath: /var/data   # the SQLite database lives here and survives restarts and deploys
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /var/data
+      - key: PUBLIC_URL      # e.g. https://axl-agency.onrender.com (or your own domain)
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_TRIAL_DAYS
+        value: "0"
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false

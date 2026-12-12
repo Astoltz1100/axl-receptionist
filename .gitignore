@@ -1,0 +1,5 @@
+node_modules/
+data/
+.env
+Axl-Agency-demo.zip
+demo/dist/
