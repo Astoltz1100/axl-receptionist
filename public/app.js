@@ -100,6 +100,7 @@ function signupModal(plan) {
       ${signupFields()}
       <div class="error" id="e"></div>
       <button class="btn primary lg" style="width:100%">Create account</button>
+      <p class="small muted" style="text-align:center;margin:10px 0 0">By creating an account you agree to our <a href="#/terms" data-allow target="_blank">Terms</a> and <a href="#/privacy" data-allow target="_blank">Privacy Policy</a>.</p>
       <div class="auth-alt">Already have an account? <a href="#/login" data-close>Log in</a></div>
     </form>`,
   (m) => {
@@ -203,6 +204,7 @@ async function previewPage() {
           <ul><li>62% of new leads turned into bookings.</li><li>4 leads are waiting for a follow-up today.</li><li>Consider adding Saturday morning hours: 9 callers asked for weekend slots.</li></ul></div>
       </div>
       ${pricingSection()}
+      ${siteFooter()}
     </main>
   </div>`;
 
@@ -234,6 +236,7 @@ async function authPage(mode) {
     <div class="field"><label>Password</label><input name="password" type="password" required autocomplete="current-password"></div>`}
     <div class="error" id="err"></div>
     <button class="btn primary lg">${signup ? "Create account" : "Log in"}</button>
+    ${signup ? `<p class="small muted" style="text-align:center;margin:10px 0 0">By creating an account you agree to our <a href="#/terms" data-allow target="_blank">Terms</a> and <a href="#/privacy" data-allow target="_blank">Privacy Policy</a>.</p>` : '<div class="auth-alt" style="margin-top:10px"><a href="#/forgot">Forgot your password?</a></div>'}
     <div class="auth-alt">${signup ? 'Already have an account? <a href="#/login">Log in</a>' : 'New here? <a href="#/signup">Create an account</a>'}</div>
   </form></div>`;
   const form = document.getElementById("auth");
@@ -246,6 +249,104 @@ async function authPage(mode) {
     try { await api("/api/auth/login", { body: Object.fromEntries(new FormData(form)) }); me = null; go("/app"); }
     catch (ex) { err.textContent = ex.message; btn.disabled = false; }
   });
+}
+
+let CONFIG = null;
+async function loadConfig() { CONFIG ||= await api("/api/config").catch(() => ({ supportEmail: "" })); return CONFIG; }
+
+const siteFooter = () => `<footer class="site-footer"><span>© ${new Date().getFullYear()} Axl Agency</span>
+  <a href="#/terms" data-allow>Terms</a><a href="#/privacy" data-allow>Privacy</a><a href="#/login" data-allow>Log in</a></footer>`;
+
+function forgotPage() {
+  $app.innerHTML = `
+  <div class="auth-wrap"><form class="auth-card" id="f">
+    <a class="logo" href="#/">${LOGO}</a>
+    <h2>Reset your password</h2>
+    <p class="muted small" style="margin-top:0">Enter the email you signed up with and we'll send you a reset link.</p>
+    <div class="field"><label>Email</label><input name="email" type="email" required autocomplete="email"></div>
+    <div class="error" id="err"></div>
+    <button class="btn primary lg">Send reset link</button>
+    <div class="auth-alt"><a href="#/login">Back to log in</a></div>
+  </form></div>`;
+  const form = document.getElementById("f");
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector("button"); btn.disabled = true;
+    try {
+      await api("/api/auth/forgot", { body: Object.fromEntries(new FormData(form)) });
+      const cfg = await loadConfig();
+      form.innerHTML = `<a class="logo" href="#/">${LOGO}</a><h2>Check your email</h2>
+        <p class="muted">If there's an account for that address, a reset link is on its way. It works for one hour.</p>
+        ${cfg.supportEmail ? `<p class="small muted">No email after a few minutes? Write to <a href="mailto:${esc(cfg.supportEmail)}">${esc(cfg.supportEmail)}</a>.</p>` : ""}
+        <div class="auth-alt"><a href="#/login">Back to log in</a></div>`;
+    } catch (ex) { document.getElementById("err").textContent = ex.message; btn.disabled = false; }
+  };
+}
+
+function resetPage(params) {
+  $app.innerHTML = `
+  <div class="auth-wrap"><form class="auth-card" id="f">
+    <a class="logo" href="#/">${LOGO}</a>
+    <h2>Choose a new password</h2>
+    <div class="field"><label>New password</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+    <div class="error" id="err"></div>
+    <button class="btn primary lg">Save password</button>
+  </form></div>`;
+  const form = document.getElementById("f");
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector("button"); btn.disabled = true;
+    try { await api("/api/auth/reset", { body: { token: params.get("token"), password: form.password.value } }); me = null; toast("Password changed"); go("/app"); }
+    catch (ex) { document.getElementById("err").textContent = ex.message; btn.disabled = false; }
+  };
+}
+
+async function legalPage(kind) {
+  const cfg = await loadConfig();
+  const contact = cfg.supportEmail ? `<a href="mailto:${esc(cfg.supportEmail)}">${esc(cfg.supportEmail)}</a>` : "the email address on our website";
+  const terms = `
+    <h1>Terms of Service</h1>
+    <p>These terms cover your use of Axl Agency ("we", "us"), an AI receptionist service for businesses. By creating an account you agree to them.</p>
+    <h2>The service</h2>
+    <p>Axl Agency answers your business's phone calls with an AI assistant, takes messages and bookings, follows up with leads by text message, and sends you monthly reports. The AI can make mistakes. Check bookings and lead details, and don't rely on the service for emergencies.</p>
+    <h2>Your responsibilities</h2>
+    <ul><li>Give accurate business details, hours and prices.</li>
+    <li>Only add contacts who have agreed to hear from your business by text message, and follow the laws that apply to calls and texts where you operate (in the US, including the TCPA).</li>
+    <li>Keep your password safe. You are responsible for activity on your account.</li>
+    <li>Don't use the service for anything unlawful, deceptive or abusive.</li></ul>
+    <h2>Plans and billing</h2>
+    <p>Plans are billed monthly in advance by Stripe and renew automatically until cancelled. You can change or cancel your plan in Settings; a cancellation takes effect at the end of the paid month. Each plan includes a number of answered phone calls per month. Once that is used, calls are forwarded to your business phone number until the next month. Fees already paid are not refunded except where the law requires it.</p>
+    <h2>Availability</h2>
+    <p>We work to keep the service running but don't guarantee it will be uninterrupted or error-free. It relies on third parties for phone, texting, AI and payments.</p>
+    <h2>Liability</h2>
+    <p>To the extent the law allows, the service is provided "as is", and our total liability is limited to the fees you paid in the three months before a claim. We aren't liable for lost profits, missed calls, missed bookings or indirect losses.</p>
+    <h2>Ending your account</h2>
+    <p>You can stop using the service at any time. We may suspend accounts that break these terms or don't pay.</p>
+    <h2>Changes and contact</h2>
+    <p>We may update these terms and will tell you about important changes. Questions: ${contact}.</p>`;
+  const privacy = `
+    <h1>Privacy Policy</h1>
+    <p>This policy explains what information Axl Agency collects and how it is used.</p>
+    <h2>What we collect</h2>
+    <ul><li><strong>Account details:</strong> your name, email and password (stored only as a secure hash).</li>
+    <li><strong>Business details:</strong> what you enter in Settings, such as hours, services and FAQs.</li>
+    <li><strong>Call and contact data:</strong> when someone calls or texts your business number, we keep their phone number, a transcript of the conversation, and any details they give, such as their name or the service they want.</li>
+    <li><strong>Payment details:</strong> handled by Stripe. We never see or store full card numbers.</li></ul>
+    <h2>How we use it</h2>
+    <p>To answer calls for your business, book appointments, send follow-up texts you or your plan requests, write your monthly reports, bill you, and keep the service secure. We don't sell personal information.</p>
+    <h2>Who we share it with</h2>
+    <p>Only the providers that run the service: Twilio (calls and texts), Anthropic (the AI that understands and answers callers), Stripe (payments), our hosting provider, and our email provider. Each handles data only to provide its part of the service.</p>
+    <h2>Text messages</h2>
+    <p>Anyone can reply STOP to a text to stop receiving them, and START to opt back in.</p>
+    <h2>Keeping and deleting data</h2>
+    <p>We keep data while your account is open. Ask us to delete your account and data at ${contact}.</p>
+    <h2>Contact</h2>
+    <p>Questions about privacy: ${contact}.</p>`;
+  $app.innerHTML = `<div class="legal"><a class="logo" href="#/">${LOGO}</a>
+    <div class="card legal-body">${kind === "terms" ? terms : privacy}
+    <p class="small muted">Last updated ${new Date(2026, 11, 12).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}.</p></div>
+    ${siteFooter()}</div>`;
+  window.scrollTo(0, 0);
 }
 
 // ===================================================================== billing (Stripe)
@@ -299,7 +400,8 @@ const NAV = [
 ];
 
 function shell(active, content) {
-  const links = NAV.map(([k, i, l]) => `<a class="nav-link ${k === active ? "active" : ""}" href="#/app/${k === "overview" ? "" : k}">${i} ${l}</a>`).join("");
+  const nav = me.user.isOwner ? [...NAV, ["owner", "🛠️", "Owner"]] : NAV;
+  const links = nav.map(([k, i, l]) => `<a class="nav-link ${k === active ? "active" : ""}" href="#/app/${k === "overview" ? "" : k}">${i} ${l}</a>`).join("");
   $app.innerHTML = `
   <div class="shell">
     <aside class="sidebar">
@@ -329,11 +431,22 @@ async function overviewPage() {
   const page = shell("overview", `<div class="empty">Loading…</div>`);
   const d = await api("/api/dashboard");
   const s = d.stats;
+  const used = me.usage.calls / me.plan.calls;
+  const b = me.business;
+  const steps = [
+    [Boolean(b.description || b.services), "Tell the AI about your business", "#/app/settings"],
+    [s.calls.total > 0, "Try a test call", "#/app/calls"],
+    [Boolean(b.twilio_number), "Get your phone line connected (we'll set this up for you)", "#/app/settings"],
+  ];
   page.innerHTML = `
     <div class="page-head"><h1>Good to see you, ${esc(me.user.name.split(" ")[0])}</h1>
       <a class="btn primary" href="#/app/calls">📞 Try a test call</a></div>
+    ${used >= 1 ? `<div class="banner bad-banner">You've used all ${me.plan.calls.toLocaleString()} phone calls in your plan this month, so new calls go straight to your business phone. <a href="#/app/settings">Upgrade your plan</a> to keep the AI answering.</div>`
+      : used >= 0.8 ? `<div class="banner">You've used ${me.usage.calls} of your ${me.plan.calls.toLocaleString()} phone calls this month. <a href="#/app/settings">Upgrade</a> if you expect more.</div>` : ""}
+    ${steps.every(([done]) => done) ? "" : `<div class="card" style="margin-bottom:16px"><h2>Get set up</h2><div class="list">
+      ${steps.map(([done, label, href]) => `<a class="list-item" href="${href}" style="color:inherit;text-decoration:none"><span>${done ? "✅" : "⬜"}</span><div class="grow">${label}</div></a>`).join("")}</div></div>`}
     <div class="grid cols-4">
-      ${stat("Calls this month", s.calls.total, `${me.usage.calls} of ${me.plan.calls.toLocaleString()} on ${me.plan.name}${me.usage.calls >= me.plan.calls ? " · limit reached" : ""}`)}
+      ${stat("Calls this month", s.calls.total, `${me.usage.calls} of ${me.plan.calls.toLocaleString()} phone calls on ${me.plan.name}`)}
       ${stat("New leads", s.leads.new, `${s.leads.conversionRate}% converted`)}
       ${stat("Bookings", s.bookings.total, `${s.bookings.byAI} booked by AI`)}
       ${stat("Follow-ups sent", s.followUps.total, `${d.dueLeads} lead${d.dueLeads === 1 ? "" : "s"} due now`)}
@@ -435,6 +548,8 @@ async function callsPage() {
 
 // ===================================================================== leads
 
+const DELIVERY = { sent: "sent", failed: "failed to send", not_sent: "saved (phone line not connected yet)", logged: "saved" };
+
 async function leadsPage() {
   const page = shell("leads", `
     <div class="page-head"><h1>Leads</h1>
@@ -447,13 +562,13 @@ async function leadsPage() {
     page.querySelector("#leads").innerHTML = leads.length ? `
       <table><thead><tr><th>Lead</th><th>Interested in</th><th>Status</th><th>Next follow-up</th><th>Follow-ups</th><th></th></tr></thead><tbody>
       ${leads.map((l) => `<tr data-id="${l.id}">
-        <td><strong>${esc(l.name)}</strong><div class="small muted">${esc(l.phone)} ${l.email ? "· " + esc(l.email) : ""}</div><div class="small muted">via ${esc(l.source)}</div></td>
+        <td><strong>${esc(l.name)}</strong><div class="small muted">${esc(l.phone)} ${l.email ? "· " + esc(l.email) : ""}</div><div class="small muted">via ${esc(l.source)}</div>${l.opted_out ? '<span class="badge bad">Opted out of texts</span>' : !l.sms_ok && l.phone ? '<span class="badge warn">No text consent</span>' : ""}</td>
         <td>${esc(l.interest) || '<span class="muted">—</span>'}</td>
         <td><select data-f="status">${LEAD_STATUSES.map((s) => `<option ${s === l.status ? "selected" : ""}>${s}</option>`).join("")}</select></td>
         <td><input type="date" data-f="next_follow_up" value="${l.next_follow_up || ""}" style="width:auto;padding:5px 8px"></td>
         <td><span class="badge ${statusClass[l.status]}">${l.follow_up_count} sent</span>
-          ${l.followUps.length ? `<details class="transcript"><summary>History</summary>${l.followUps.map((f) => `<div class="t-line small"><span class="muted">${fmtWhen(f.created_at)} · ${f.channel} · ${f.delivery}</span><br>${esc(f.message)}</div>`).join("")}</details>` : ""}</td>
-        <td style="white-space:nowrap"><button class="btn sm" data-act="chase">Follow up</button> <button class="btn sm danger" data-act="del" title="Delete">✕</button></td>
+          ${l.followUps.length ? `<details class="transcript"><summary>History</summary>${l.followUps.map((f) => `<div class="t-line small"><span class="muted">${fmtWhen(f.created_at)} · ${f.channel === "sms_in" ? "💬 They replied" : f.channel === "sms" ? `Text ${DELIVERY[f.delivery] || f.delivery}` : `${f.channel} ${f.delivery}`}</span><br>${esc(f.message)}</div>`).join("")}</details>` : ""}</td>
+        <td style="white-space:nowrap"><button class="btn sm" data-act="chase" ${!l.phone || l.opted_out || !l.sms_ok ? `disabled title="${!l.phone ? "No phone number" : l.opted_out ? "This lead replied STOP" : "No consent to text"}"` : ""}>Follow up</button> <button class="btn sm danger" data-act="del" title="Delete">✕</button></td>
       </tr>`).join("")}</tbody></table>` : `<div class="empty">No leads yet. Leads appear here automatically when callers leave their details.</div>`;
 
     page.querySelectorAll("tr[data-id]").forEach((tr) => {
@@ -471,6 +586,7 @@ async function leadsPage() {
       <div class="field"><label>Interested in</label><input name="interest"></div>
       <div class="field"><label>Estimated value ($)</label><input name="value" type="number" min="0"></div>
       <div class="field"><label>Notes</label><textarea name="notes"></textarea></div>
+      <label class="small" style="display:flex;gap:8px;align-items:flex-start;margin-bottom:12px"><input type="checkbox" name="sms_ok" value="1" style="width:auto;margin-top:2px"> This person agreed to receive text messages from my business.</label>
       <div class="error" id="e"></div>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Add lead</button></div></form>`,
     (m, close) => m.querySelector("#f").onsubmit = async (e) => {
@@ -490,24 +606,23 @@ async function leadsPage() {
 
 function followUpModal(lead, onDone) {
   modal(`<h2>Follow up with ${esc(lead.name)}</h2>
-    <p class="small muted">The AI drafted this message. Edit it if you like, then send.</p>
-    <div class="field"><label>Channel</label><select id="ch"><option value="sms" ${lead.phone ? "selected" : ""}>SMS ${lead.phone ? "to " + esc(lead.phone) : "(no phone)"}</option><option value="email" ${!lead.phone ? "selected" : ""}>Email ${lead.email ? "to " + esc(lead.email) : "(no email)"}</option></select></div>
-    <div class="field"><label>Message</label><textarea id="msg" rows="6" placeholder="Drafting…" disabled></textarea></div>
-    <div class="small muted">${me.twilio && me.business.twilio_number ? "SMS will be sent through Twilio." : "Twilio isn't connected, so the message is logged on the lead but not delivered."}</div>
+    <p class="small muted">The AI drafted a text message to ${esc(lead.phone)}. Edit it if you like, then send. "Reply STOP to opt out." is added automatically.</p>
+    <div class="field"><label>Message</label><textarea id="msg" rows="5" maxlength="480" placeholder="Drafting…" disabled></textarea></div>
+    ${me.texting ? "" : `<div class="small muted">Your phone line isn't connected yet, so the message is saved on the lead but not sent.</div>`}
     <div class="error" id="e"></div>
     <div class="modal-actions"><button class="btn" id="redo">↻ Redraft</button><button class="btn" data-close>Cancel</button><button class="btn primary" id="send" disabled>Send</button></div>`,
   async (m, close) => {
     const msg = m.querySelector("#msg"), send = m.querySelector("#send");
     const draft = async () => {
       msg.disabled = send.disabled = true; msg.value = ""; msg.placeholder = "Drafting…";
-      try { const d = await api(`/api/leads/${lead.id}/draft`, { body: {} }); msg.value = d.message; m.querySelector("#ch").value = d.channel; }
+      try { const d = await api(`/api/leads/${lead.id}/draft`, { body: {} }); msg.value = d.message; }
       catch (err) { m.querySelector("#e").textContent = err.message; }
       msg.disabled = send.disabled = false;
     };
     m.querySelector("#redo").onclick = draft;
     send.onclick = async () => {
       send.disabled = true;
-      try { const r = await api(`/api/leads/${lead.id}/send`, { body: { message: msg.value, channel: m.querySelector("#ch").value } }); toast(`Follow-up ${r.delivery}`); close(); onDone(); }
+      try { const r = await api(`/api/leads/${lead.id}/send`, { body: { message: msg.value } }); toast(`Text ${DELIVERY[r.delivery] || r.delivery}`); close(); onDone(); }
       catch (err) { m.querySelector("#e").textContent = err.message; send.disabled = false; }
     };
     draft();
@@ -671,13 +786,12 @@ const DAYS = [["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["
 async function settingsPage(params) {
   await loadPlans();
   const b = me.business;
-  const webhook = `${location.origin}/twilio/voice`;
   const tzs = Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : [b.timezone];
   const page = shell("settings", `
     <div class="page-head"><h1>Settings</h1></div>
     ${params.get("welcome") ? `<div class="card" style="margin-bottom:16px;border-color:var(--brand)"><h2>👋 Welcome! Let's set up your receptionist</h2><p class="muted" style="margin:0">Tell the AI about your business, your services and your hours. The more detail you add, the better it answers callers. Then head to <a href="#/app/calls">Calls</a> to try it.</p></div>` : ""}
     <div class="card" style="margin-bottom:16px">
-      <div class="page-head" style="margin-bottom:6px"><h2 style="margin:0">Your plan</h2><span class="small muted">${me.usage.calls} of ${me.plan.calls.toLocaleString()} calls used this month</span></div>
+      <div class="page-head" style="margin-bottom:6px"><h2 style="margin:0">Your plan</h2><span class="small muted">${me.usage.calls} of ${me.plan.calls.toLocaleString()} phone calls used this month</span></div>
       <div id="plan-box">${planPicker(me.business.plan)}</div>
       <div style="display:flex;justify-content:flex-end;gap:8px;align-items:center;flex-wrap:wrap"><span class="small muted" style="flex:1;min-width:200px">${billingStatusText()}</span>
         ${me.billing.enabled && me.business.stripe_customer_id ? '<button class="btn" id="portal">Manage billing</button>' : ""}
@@ -714,11 +828,10 @@ async function settingsPage(params) {
             <div class="field"><label>Days between follow-ups</label><input name="chase_days" type="number" min="1" max="30" value="${b.chase_days}"></div></div>
         </div>
         <div class="card">
-          <h2>Phone line (Twilio)</h2>
-          <div class="field"><label>Your Twilio phone number</label><input name="twilio_number" value="${esc(b.twilio_number)}" placeholder="+15551234567"></div>
-          <p class="small muted">In the Twilio console, set this number's <em>A call comes in</em> webhook (HTTP POST) to:</p>
-          <div class="code">${esc(webhook)}</div>
-          <p class="small muted">and <em>Call status changes</em> to <span class="code" style="padding:2px 6px">${esc(location.origin)}/twilio/status</span>. ${me.twilio ? '<span class="badge ok">Twilio credentials detected</span>' : '<span class="badge warn" style="white-space:normal">Add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN to the server to send SMS</span>'}</p>
+          <h2>Phone line</h2>
+          ${b.twilio_number ? `<p>Your receptionist's number: <strong>${esc(b.twilio_number)}</strong> <span class="badge ok">Connected</span></p>
+            <p class="small muted">Give this number to customers, or forward your existing business line to it (your phone company can set up call forwarding). If you go over your plan's calls, callers are passed to your public phone number above.</p>`
+          : `<p><span class="badge warn">Not connected yet</span></p><p class="small muted">We set up your receptionist's phone number for you, usually within one business day of signing up. You'll see it here once it's ready. Until then you can try everything with test calls.</p>`}
         </div>
       </div>
       <div style="grid-column:1/-1;display:flex;justify-content:flex-end;gap:8px"><span class="error" id="e"></span><button class="btn primary lg">Save settings</button></div>
@@ -747,6 +860,40 @@ async function settingsPage(params) {
   };
 }
 
+// ===================================================================== owner (ADMIN_EMAILS only)
+
+async function ownerPage() {
+  const page = shell("owner", `<div class="page-head"><h1>Owner</h1></div>
+    <p class="muted small" style="margin-top:-10px">Every customer account. Connect each one's phone number here after buying it in Twilio.</p>
+    <div class="card table-wrap"><div id="rows"><div class="empty">Loading…</div></div></div>`);
+  async function load() {
+    const rows = await api("/api/owner/businesses");
+    page.querySelector("#rows").innerHTML = rows.length ? `<table><thead><tr><th>Business</th><th>Plan</th><th>Phone calls this month</th><th>Receptionist number</th><th></th></tr></thead><tbody>
+      ${rows.map((b) => `<tr data-id="${b.id}" data-user="${b.user_id}">
+        <td><strong>${esc(b.name)}</strong><div class="small muted">${esc(b.owner_name)} · ${esc(b.email)}</div><div class="small muted">Joined ${fmtWhen(b.joined)}</div></td>
+        <td>${esc(b.plan)} <span class="badge ${b.active ? "ok" : "warn"}">${b.status === "none" ? (b.active ? "free" : "not paid") : esc(b.status)}</span></td>
+        <td>${b.phone_calls}</td>
+        <td><div style="display:flex;gap:6px"><input data-num value="${esc(b.twilio_number)}" placeholder="+15551234567" style="min-width:150px"><button class="btn sm" data-act="num">Save</button></div></td>
+        <td><button class="btn sm" data-act="reset">Reset link</button></td></tr>`).join("")}</tbody></table>` : `<div class="empty">No customers yet.</div>`;
+    page.querySelectorAll("tr[data-id]").forEach((tr) => {
+      tr.querySelector('[data-act="num"]').onclick = async (e) => {
+        e.target.disabled = true;
+        try { const r = await api(`/api/owner/businesses/${tr.dataset.id}/number`, { body: { number: tr.querySelector("[data-num]").value } }); toast(r.note); }
+        catch (err) { toast(err.message); }
+        e.target.disabled = false;
+      };
+      tr.querySelector('[data-act="reset"]').onclick = async () => {
+        try {
+          const { link } = await api(`/api/owner/users/${tr.dataset.user}/reset-link`, { body: {} });
+          modal(`<h2>Password reset link</h2><p class="small muted">Send this to the customer. It works once, for one hour.</p><div class="code" style="word-break:break-all">${esc(link)}</div>
+            <div class="modal-actions"><button class="btn primary" data-close>Done</button></div>`);
+        } catch (err) { toast(err.message); }
+      };
+    });
+  }
+  load();
+}
+
 // ===================================================================== router
 
 async function loadMe() {
@@ -761,12 +908,15 @@ async function route() {
   setPreviewGate(null);
   window.speechSynthesis?.cancel();
 
+  if (path === "/terms" || path === "/privacy") return legalPage(path.slice(1));
+  if (path === "/reset") return resetPage(params);
   if (!path.startsWith("/app")) {
     if (await loadMe()) return go("/app");
+    if (path === "/forgot") return forgotPage();
     return path === "/login" ? authPage("login") : path === "/signup" ? authPage("signup") : previewPage();
   }
   if (!(await loadMe())) return go("/login");
-  const pages = { "": overviewPage, calls: callsPage, leads: leadsPage, bookings: bookingsPage, reports: reportsPage, settings: settingsPage };
+  const pages = { "": overviewPage, calls: callsPage, leads: leadsPage, bookings: bookingsPage, reports: reportsPage, settings: settingsPage, ...(me.user.isOwner ? { owner: ownerPage } : {}) };
   const key = path.replace(/^\/app\/?/, "");
   if (params.get("checkout") === "success" && params.get("session_id")) {
     try { await api("/api/billing/confirm", { body: { sessionId: params.get("session_id") } }); me = null; await loadMe(); toast("Payment received. Your receptionist is on!"); }
@@ -775,7 +925,7 @@ async function route() {
   }
   if (params.get("checkout") === "cancelled") toast("Checkout cancelled. You can pick a plan whenever you're ready.");
   await loadPlans();
-  if (me.billing.enabled && !me.billing.active && key !== "settings") return paywallPage();
+  if (me.billing.enabled && !me.billing.active && key !== "settings" && key !== "owner") return paywallPage();
   try { await (pages[key] || overviewPage)(params); }
   catch (e) { console.error(e); toast(e.message); }
 }

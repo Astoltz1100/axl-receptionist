@@ -252,3 +252,13 @@ details.transcript .t-line { font-size: 13px; padding: 2px 0; }
 .paywall .plan-picker { text-align: left; margin-top: 18px; }
 .bad-banner { background: var(--bad-soft); color: var(--bad); }
 .bad-banner a { color: inherit; text-decoration: underline; font-weight: 600; }
+
+/* footer + legal pages */
+.site-footer { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; padding: 28px 0 8px; color: var(--muted); font-size: 13px; }
+.site-footer a { color: var(--muted); }
+.legal { max-width: 760px; margin: 0 auto; padding: 28px 16px 40px; }
+.legal .logo { display: inline-flex; margin-bottom: 18px; }
+.legal-body h1 { margin-top: 0; }
+.legal-body h2 { font-size: 17px; margin-top: 22px; }
+.legal-body p, .legal-body li { line-height: 1.6; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }

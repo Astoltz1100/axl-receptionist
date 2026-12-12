@@ -4,6 +4,7 @@ import cookieParser from "cookie-parser";
 import twilio from "twilio";
 import { db, getBusiness } from "./db.js";
 import { registerAuthRoutes, requireAuth } from "./auth.js";
+import { registerOwnerRoutes, isOwner } from "./owner.js";
 import { PLANS, getPlan } from "./plans.js";
 import { callTurn, finalizeCall, draftFollowUp, writeReportNarrative, upsertLead, DEMO_MODE } from "./agent.js";
 import { freeSlots, nextFreeSlots, isSlotFree, createBooking, nowLocal, addMinutes } from "./scheduling.js";
@@ -22,22 +23,30 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 
 registerAuthRoutes(app);
 registerBillingRoutes(app, requireAuth, wrap);
+registerOwnerRoutes(app, wrap);
 
 // ------------------------------------------------------------------ account & business
 
 app.get("/healthz", (req, res) => res.send("ok"));
 app.get("/api/plans", (req, res) => res.json(PLANS));
+app.get("/api/config", (req, res) => res.json({ supportEmail: process.env.SUPPORT_EMAIL || "", billing: BILLING_ENABLED }));
+
+/** Real phone calls this month (test calls from the dashboard don't count toward the plan). */
+function phoneCallsThisMonth(business) {
+  const month = nowLocal(business.timezone).slice(0, 7);
+  return db.prepare("SELECT COUNT(*) n FROM calls WHERE business_id = ? AND source = 'phone' AND substr(started_at,1,7) = ?").get(business.id, month).n;
+}
 
 app.get("/api/me", requireAuth, (req, res) => {
-  const month = nowLocal(req.business.timezone).slice(0, 7);
-  const callsThisMonth = db.prepare("SELECT COUNT(*) n FROM calls WHERE business_id = ? AND substr(started_at,1,7) = ?").get(req.business.id, month).n;
-  res.json({ user: req.user, business: { ...req.business, hours: JSON.parse(req.business.hours) }, demoMode: DEMO_MODE,
-    plan: getPlan(req.business.plan), usage: { calls: callsThisMonth }, billing: billingInfo(req.business),
-    twilio: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN) });
+  const owner = isOwner(req.user);
+  res.json({ user: { ...req.user, isOwner: owner }, business: { ...req.business, hours: JSON.parse(req.business.hours) },
+    demoMode: owner && DEMO_MODE, // only the owner needs to know the AI key is missing
+    plan: getPlan(req.business.plan), usage: { calls: phoneCallsThisMonth(req.business) }, billing: billingInfo(req.business),
+    texting: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && req.business.twilio_number) });
 });
 
 const BUSINESS_FIELDS = ["name", "industry", "description", "services", "phone", "timezone", "slot_minutes",
-  "agent_name", "agent_tone", "faq", "auto_chase", "chase_days", "twilio_number"];
+  "agent_name", "agent_tone", "faq", "auto_chase", "chase_days"]; // the phone number is assigned on the Owner page
 
 app.put("/api/business", requireAuth, (req, res) => {
   const b = req.body || {};
@@ -75,6 +84,9 @@ app.get("/api/calls", requireAuth, (req, res) => {
 
 // Browser call simulator: start a call, then send caller utterances.
 app.post("/api/calls/simulate", requireAuth, requireSubscription, wrap(async (req, res) => {
+  const today = nowLocal(req.business.timezone).slice(0, 10);
+  const testsToday = db.prepare("SELECT COUNT(*) n FROM calls WHERE business_id = ? AND source = 'simulator' AND substr(started_at,1,10) = ?").get(req.business.id, today).n;
+  if (testsToday >= 50) return res.status(429).json({ error: "That's 50 test calls today. Test calls reset tomorrow." });
   const { lastInsertRowid } = db.prepare("INSERT INTO calls (business_id, source, caller_number) VALUES (?, 'simulator', ?)")
     .run(req.business.id, req.body?.callerNumber || "");
   const call = db.prepare("SELECT * FROM calls WHERE id = ?").get(lastInsertRowid);
@@ -106,9 +118,10 @@ app.get("/api/leads", requireAuth, (req, res) => {
 });
 
 app.post("/api/leads", requireAuth, (req, res) => {
-  const { name, phone, email, interest, notes, value } = req.body || {};
+  const { name, phone, email, interest, notes, value, sms_ok } = req.body || {};
   if (!name?.trim()) return res.status(400).json({ error: "Name is required." });
   const lead = upsertLead(req.business, { name: name.trim(), phone, email, interest, notes, source: "manual" });
+  db.prepare("UPDATE leads SET sms_ok = ? WHERE id = ?").run(sms_ok ? 1 : 0, lead.id);
   if (value) db.prepare("UPDATE leads SET value = ? WHERE id = ?").run(Number(value) || 0, lead.id);
   res.json(lead);
 });
@@ -137,7 +150,9 @@ app.post("/api/leads/:id/send", requireAuth, wrap(async (req, res) => {
   if (!lead) return res.status(404).json({ error: "Lead not found." });
   const message = String(req.body?.message || "").trim();
   if (!message) return res.status(400).json({ error: "Message is empty." });
-  res.json(await sendFollowUp(req.business, lead, req.body.channel || (lead.phone ? "sms" : "email"), message));
+  const problem = cannotText(lead);
+  if (problem) return res.status(400).json({ error: problem });
+  res.json(await sendFollowUp(req.business, lead, message));
 }));
 
 app.post("/api/leads/chase", requireAuth, requireSubscription, wrap(async (req, res) => {
@@ -147,17 +162,28 @@ app.post("/api/leads/chase", requireAuth, requireSubscription, wrap(async (req, 
   res.json(await runChase(req.business));
 }));
 
-async function sendFollowUp(business, lead, channel, message) {
-  let delivery = "logged";
+const OPT_OUT_NOTE = "Reply STOP to opt out.";
+
+function cannotText(lead) {
+  if (!lead.phone) return "This lead has no phone number.";
+  if (lead.opted_out) return "This lead replied STOP, so they can't be texted.";
+  if (!lead.sms_ok) return "This lead hasn't agreed to receive texts.";
+  return null;
+}
+
+async function sendFollowUp(business, lead, message) {
+  message = message.trim();
+  if (!/reply stop/i.test(message)) message = `${message}${/[.!?]$/.test(message) ? "" : "."} ${OPT_OUT_NOTE}`;
+  let delivery = "not_sent"; // no phone line yet: kept on the lead so nothing is lost
   const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN;
-  if (channel === "sms" && sid && token && business.twilio_number && lead.phone) {
+  if (sid && token && business.twilio_number) {
     try {
       await twilio(sid, token).messages.create({ from: business.twilio_number, to: lead.phone, body: message });
       delivery = "sent";
     } catch (e) { console.error("SMS failed:", e.message); delivery = "failed"; }
   }
-  db.prepare("INSERT INTO follow_ups (lead_id, business_id, channel, message, delivery) VALUES (?, ?, ?, ?, ?)")
-    .run(lead.id, business.id, channel, message, delivery);
+  db.prepare("INSERT INTO follow_ups (lead_id, business_id, channel, message, delivery) VALUES (?, ?, 'sms', ?, ?)")
+    .run(lead.id, business.id, message, delivery);
   const next = addMinutes(nowLocal(business.timezone).slice(0, 10) + "T00:00", (business.chase_days || 2) * 1440).slice(0, 10);
   db.prepare(`UPDATE leads SET follow_up_count = follow_up_count + 1, next_follow_up = ?,
               status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END WHERE id = ?`).run(next, lead.id);
@@ -168,12 +194,12 @@ const MAX_CHASES = 4;
 async function runChase(business) {
   const today = nowLocal(business.timezone).slice(0, 10);
   const due = db.prepare(`SELECT * FROM leads WHERE business_id = ? AND status IN ('new','contacted') AND next_follow_up IS NOT NULL
-                          AND next_follow_up <= ? AND follow_up_count < ? AND (phone != '' OR email != '')`).all(business.id, today, MAX_CHASES);
+                          AND next_follow_up <= ? AND follow_up_count < ? AND phone != '' AND sms_ok = 1 AND opted_out = 0`).all(business.id, today, MAX_CHASES);
   const results = [];
   for (const lead of due) {
     try {
-      const { channel, message } = await draftFollowUp(business, lead);
-      const { delivery } = await sendFollowUp(business, lead, channel, message);
+      const { message } = await draftFollowUp(business, lead);
+      const { delivery } = await sendFollowUp(business, lead, message);
       results.push({ leadId: lead.id, name: lead.name, delivery });
     } catch (e) { results.push({ leadId: lead.id, name: lead.name, error: e.message }); }
   }
@@ -292,6 +318,13 @@ app.post("/twilio/voice", twilioGuard, wrap(async (req, res) => {
     vr.say(VOICE, "Sorry, this number is not available right now. Goodbye.");
     return res.send(vr.toString());
   }
+  if (phoneCallsThisMonth(business) >= getPlan(business.plan).calls) {
+    // Over the plan's monthly calls: pass the caller straight to the business so no one is lost.
+    const vr = new twilio.twiml.VoiceResponse();
+    if (business.phone) { vr.say(VOICE, "Please hold while I connect you."); vr.dial(business.phone); }
+    else vr.say(VOICE, `Thanks for calling ${business.name}. We can't take your call right now. Please call back later. Goodbye.`);
+    return res.send(vr.toString());
+  }
   const { lastInsertRowid } = db.prepare("INSERT INTO calls (business_id, source, caller_number, external_id) VALUES (?, 'phone', ?, ?)")
     .run(business.id, req.body.From || "", req.body.CallSid || "");
   const call = db.prepare("SELECT * FROM calls WHERE id = ?").get(lastInsertRowid);
@@ -315,6 +348,34 @@ app.post("/twilio/gather", twilioGuard, wrap(async (req, res) => {
   res.send(speakAndListen(call.id, reply));
 }));
 
+// Text messages to the business number: STOP/START opt-outs, and replies from leads.
+const STOP_WORDS = ["stop", "stopall", "unsubscribe", "cancel", "end", "quit", "revoke", "optout"];
+const START_WORDS = ["start", "unstop"];
+app.post("/twilio/sms", twilioGuard, (req, res) => {
+  res.type("text/xml");
+  const empty = new twilio.twiml.MessagingResponse().toString();
+  const business = db.prepare("SELECT * FROM businesses WHERE twilio_number = ?").get(req.body.To || "");
+  const from = String(req.body.From || "");
+  const body = String(req.body.Body || "").trim();
+  if (!business || !from) return res.send(empty);
+  const word = body.toLowerCase().replace(/[^a-z]/g, "");
+  let lead = db.prepare("SELECT * FROM leads WHERE business_id = ? AND phone = ?").get(business.id, from);
+  if (STOP_WORDS.includes(word)) {
+    if (lead) db.prepare("UPDATE leads SET opted_out = 1, next_follow_up = NULL WHERE id = ?").run(lead.id);
+    return res.send(empty); // Twilio sends the standard opt-out confirmation itself
+  }
+  if (START_WORDS.includes(word)) {
+    if (lead) db.prepare("UPDATE leads SET opted_out = 0 WHERE id = ?").run(lead.id);
+    return res.send(empty);
+  }
+  if (!lead) lead = upsertLead(business, { name: "Text message contact", phone: from, interest: body.slice(0, 120), source: "text message" });
+  // A reply means a person is engaged: stop automatic chasing and flag it for the team.
+  db.prepare(`UPDATE leads SET next_follow_up = NULL, status = CASE WHEN status IN ('new','contacted') THEN 'qualified' ELSE status END WHERE id = ?`).run(lead.id);
+  db.prepare("INSERT INTO follow_ups (lead_id, business_id, channel, message, delivery) VALUES (?, ?, 'sms_in', ?, 'received')")
+    .run(lead.id, business.id, body.slice(0, 1600));
+  res.send(empty);
+});
+
 // Optional: set as the number's "Call status changes" webhook so hang-ups get summarized.
 app.post("/twilio/status", twilioGuard, wrap(async (req, res) => {
   if (["completed", "busy", "failed", "no-answer", "canceled"].includes(req.body.CallStatus)) {
@@ -334,7 +395,7 @@ app.use((err, req, res, _next) => {
     vr.say(VOICE, "Sorry, we're having technical trouble. Please call back shortly.");
     return res.type("text/xml").send(vr.toString());
   }
-  res.status(500).json({ error: err.message || "Something went wrong." });
+  res.status(500).json({ error: process.env.NODE_ENV === "production" ? "Something went wrong. Please try again." : (err.message || "Something went wrong.") });
 });
 app.get(/.*/, (req, res) => res.sendFile("index.html", { root: "public" }));
 

@@ -130,6 +130,8 @@ Your job on every call:
 3. If they don't book, collect their name, phone (and email if offered) and what they're interested in, and save them as a lead.
 4. When the conversation is finished, say a short goodbye and call end_call.
 
+In your first sentence, greet the caller, name the business, and say you are its AI assistant (for example "Thanks for calling ${business.name}, this is ${business.agent_name}, the AI assistant.").
+When you take a phone number, mention that the team may text them about their request.
 This is a voice call: reply in one to three short, natural spoken sentences. No lists, markdown, or emoji. Say times like "Tuesday at 2 PM".
 Current local date and time: ${nowLocal(business.timezone)} (${weekdayKey(nowLocal(business.timezone).slice(0, 10))}).
 ${call.caller_number ? `Caller ID: ${call.caller_number}` : ""}`;
@@ -248,13 +250,13 @@ export async function finalizeCall(business, callId) {
 
 export async function draftFollowUp(business, lead) {
   const history = db.prepare("SELECT channel, message, created_at FROM follow_ups WHERE lead_id = ? ORDER BY id").all(lead.id);
-  const channel = lead.phone ? "sms" : "email";
+  const channel = "sms";
   if (DEMO_MODE) {
     const first = lead.name.split(" ")[0];
     const opener = history.length ? `just checking back in` : `thanks for reaching out to ${business.name}`;
     return {
       channel,
-      message: `Hi ${first}, ${opener}${lead.interest ? ` about ${lead.interest}` : ""}. We have openings this week — would you like me to book a time for you? Just reply here. – ${business.agent_name}, ${business.name}`,
+      message: `Hi ${first}, ${opener}${lead.interest ? ` about ${lead.interest}` : ""}. We have openings this week. Would you like me to book a time for you? Just reply here. – ${business.agent_name}, ${business.name}`,
     };
   }
   const r = await claude({
@@ -262,7 +264,7 @@ export async function draftFollowUp(business, lead) {
     system: `You write follow-up messages to sales leads on behalf of ${business.name}. Tone: ${business.agent_tone}. Sign off as ${business.agent_name} from ${business.name}. Services: ${business.services}.`,
     messages: [{
       role: "user",
-      content: `Write the next ${channel === "sms" ? "SMS (under 300 characters)" : "short email (no subject line)"} to this lead. Goal: get them to book an appointment or reply. Reference what they wanted, don't repeat earlier messages, and don't be pushy. Reply with the message text only.
+      content: `Write the next text message (SMS, under 280 characters) to this lead. Don't add opt-out wording; it's added automatically. Goal: get them to book an appointment or reply. Reference what they wanted, don't repeat earlier messages, and don't be pushy. Reply with the message text only.
 
 Lead: ${lead.name}
 Interested in: ${lead.interest || "unknown"}
@@ -321,7 +323,7 @@ function demoCallTurn(business, call, userText, state) {
   const slotWords = [["first", 0], ["second", 1], ["third", 2], ["two", 1], ["three", 2], ["2", 1], ["3", 2], ["one", 0], ["1", 0]];
   switch (s.step) {
     case "greet":
-      reply = `Thanks for calling ${business.name}, this is ${business.agent_name}. How can I help you today?`;
+      reply = `Thanks for calling ${business.name}, this is ${business.agent_name}, the AI assistant. How can I help you today?`;
       s.step = "intent";
       break;
     case "intent":

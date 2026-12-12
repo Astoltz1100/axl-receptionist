@@ -121,6 +121,18 @@ for (const [col, def] of [["stripe_customer_id", "TEXT"], ["stripe_subscription_
   if (!db.prepare("PRAGMA table_info(businesses)").all().some((c) => c.name === col)) db.exec(`ALTER TABLE businesses ADD COLUMN ${col} ${def}`);
 }
 
+// Migration: texting consent and opt-outs on leads
+for (const [col, def] of [["sms_ok", "INTEGER NOT NULL DEFAULT 1"], ["opted_out", "INTEGER NOT NULL DEFAULT 0"]]) {
+  if (!db.prepare("PRAGMA table_info(leads)").all().some((c) => c.name === col)) db.exec(`ALTER TABLE leads ADD COLUMN ${col} ${def}`);
+}
+
+db.exec(`CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0
+)`);
+
 export const DEFAULT_HOURS = {
   mon: { open: "09:00", close: "17:00" },
   tue: { open: "09:00", close: "17:00" },

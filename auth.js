@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { db, DEFAULT_HOURS, getBusinessByUser } from "./db.js";
 import { PLANS } from "./plans.js";
+import { sendEmail } from "./email.js";
 
 const SESSION_DAYS = 30;
 const COOKIE = "sid";
@@ -34,8 +35,37 @@ function createSession(res, userId) {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// Simple in-memory rate limiter (per server process), to slow down password guessing.
+const hits = new Map();
+function rateLimit(name, max, windowMs) {
+  return (req, res, next) => {
+    const key = `${name}:${req.ip}`;
+    const now = Date.now();
+    const recent = (hits.get(key) || []).filter((t) => now - t < windowMs);
+    if (recent.length >= max) {
+      return res.status(429).json({ error: "Too many attempts. Please wait a few minutes and try again." });
+    }
+    recent.push(now);
+    hits.set(key, recent);
+    next();
+  };
+}
+setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (v.every((t) => now - t > 3600e3)) hits.delete(k); }, 600e3).unref();
+
+const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
+
+/** Create a one-hour password reset link for a user. */
+export function createResetLink(userId, baseUrl) {
+  const token = crypto.randomBytes(32).toString("hex");
+  db.prepare("INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
+    .run(sha256(token), userId, new Date(Date.now() + 3600e3).toISOString());
+  return `${baseUrl}/#/reset?token=${token}`;
+}
+
+export const baseUrlOf = (req) => process.env.PUBLIC_URL || `${req.protocol}://${req.get("host")}`;
+
 export function registerAuthRoutes(app) {
-  app.post("/api/auth/signup", (req, res) => {
+  app.post("/api/auth/signup", rateLimit("signup", 10, 3600e3), (req, res) => {
     const { name, email, password, businessName, plan } = req.body || {};
     if (!PLANS.some((p) => p.id === plan)) return res.status(400).json({ error: "Choose a plan." });
     if (!name?.trim() || !businessName?.trim()) return res.status(400).json({ error: "Name and business name are required." });
@@ -57,13 +87,43 @@ export function registerAuthRoutes(app) {
   });
 
 
-  app.post("/api/auth/login", (req, res) => {
+  app.post("/api/auth/login", rateLimit("login", 10, 15 * 60e3), (req, res) => {
     const { email, password } = req.body || {};
     const user = db.prepare("SELECT * FROM users WHERE email = ?").get((email || "").trim().toLowerCase());
     if (!user || !verifyPassword(password || "", user.password_hash)) {
       return res.status(401).json({ error: "Incorrect email or password." });
     }
     createSession(res, user.id);
+    res.json({ ok: true });
+  });
+
+  app.post("/api/auth/forgot", rateLimit("forgot", 5, 3600e3), async (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+    if (user) {
+      const link = createResetLink(user.id, baseUrlOf(req));
+      const sent = await sendEmail({
+        to: user.email,
+        subject: "Reset your Axl Agency password",
+        text: `Hi ${user.name},\n\nUse this link to choose a new password. It works for one hour.\n\n${link}\n\nIf you didn't ask for this, you can ignore this email.`,
+      }).catch(() => false);
+      if (!sent) console.log(`Password reset requested for ${user.email} but email isn't set up. Create a link from the Owner page.`);
+    }
+    // Same answer either way, so the form can't be used to find out who has an account.
+    res.json({ ok: true });
+  });
+
+  app.post("/api/auth/reset", rateLimit("reset", 10, 3600e3), (req, res) => {
+    const { token, password } = req.body || {};
+    if ((password || "").length < 8) return res.status(400).json({ error: "Password must be at least 8 characters." });
+    const row = db.prepare("SELECT * FROM password_resets WHERE token_hash = ?").get(sha256(String(token || "")));
+    if (!row || row.used || new Date(row.expires_at) < new Date()) {
+      return res.status(400).json({ error: "This reset link has expired or was already used. Ask for a new one." });
+    }
+    db.prepare("UPDATE password_resets SET used = 1 WHERE token_hash = ?").run(row.token_hash);
+    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(password), row.user_id);
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").run(row.user_id); // sign out everywhere else
+    createSession(res, row.user_id);
     res.json({ ok: true });
   });
 
