@@ -54,7 +54,7 @@ function planPicker(selected = "growth") {
     <label class="plan-option ${p.id === selected ? "sel" : ""}">
       <input type="radio" name="plan" value="${p.id}" ${p.id === selected ? "checked" : ""}>
       <span class="plan-option-name">${p.name}${p.popular ? ' <span class="badge brand">Popular</span>' : ""}</span>
-      <span class="plan-option-price">$${p.price}<small>/mo</small></span>
+      <span class="plan-option-price">$${p.price.toLocaleString("en-US")}<small>/mo</small></span>
       <span class="small muted">${p.calls.toLocaleString()} calls</span>
     </label>`).join("")}</div>`;
 }
@@ -120,7 +120,7 @@ function pricingSection() {
       <div class="plan-card ${p.popular ? "popular" : ""}" data-plan="${p.id}">
         ${p.popular ? '<div class="plan-flag">Most popular</div>' : ""}
         <h3>${p.name}</h3>
-        <div class="plan-price">$${p.price}<span>/month</span></div>
+        <div class="plan-price">$${p.price.toLocaleString("en-US")}<span>/month</span></div>
         <p class="muted small">${p.tagline}</p>
         <ul>${p.features.map((f) => `<li>${f}</li>`).join("")}</ul>
         <button class="btn ${p.popular ? "primary" : ""}" style="width:100%">Choose ${p.name}</button>
@@ -844,7 +844,7 @@ async function settingsPage(params) {
     if (!me.billing.active) { try { await startCheckout(plan); } catch (err) { toast(err.message); } return; }
     if (plan === me.business.plan) return toast(`You're already on ${me.plan.name}`);
     const next = PLANS.find((p) => p.id === plan);
-    if (me.billing.enabled && !confirm(`Switch to ${next.name} for $${next.price}/month? The difference is prorated on your next invoice.`)) return;
+    if (me.billing.enabled && !confirm(`Switch to ${next.name} for $${next.price.toLocaleString("en-US")}/month? The difference is prorated on your next invoice.`)) return;
     try { await api("/api/billing/change-plan", { body: { plan } }); me = null; await loadMe(); toast(`You're on the ${me.plan.name} plan`); settingsPage(new URLSearchParams()); }
     catch (err) { toast(err.message); }
   };

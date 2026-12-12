@@ -13,7 +13,7 @@ An AI receptionist for small businesses. It answers the phone, books appointment
 5. Leads get follow-up texts (by hand on Starter, automatically on Growth and Pro). Anyone can reply STOP. A reply from a lead stops the automatic texts and flags the lead for the team.
 6. On the 1st of each month a report for the previous month is written automatically.
 
-**Plans** (in `plans.js`): Starter $49 (100 calls), Growth $129 (500 calls, automatic lead chasing), Pro $299 (2,000 calls). Only real phone calls count. Once a business uses its calls for the month, new calls are forwarded to the business's own phone number.
+**Plans** (in `plans.js`): Starter $297 (100 calls), Growth $597 (500 calls, automatic lead chasing), Pro $1,197 (2,000 calls). Only real phone calls count. Once a business uses its calls for the month, new calls are forwarded to the business's own phone number.
 
 ## Launch checklist
 

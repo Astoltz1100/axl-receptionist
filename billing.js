@@ -75,7 +75,8 @@ async function syncSubscription(sub) {
     db.prepare("SELECT id FROM businesses WHERE stripe_customer_id = ?").get(sub.customer)?.id;
   if (!businessId) return;
   const item = sub.items?.data?.[0];
-  const plan = item ? await planForPrice(item.price.id) : null;
+  // The lookup key names the plan, so subscribers on an older price are still recognised after a price change.
+  const plan = item ? (item.price.lookup_key?.match(/^axl_([a-z]+)_monthly_/)?.[1] || await planForPrice(item.price.id)) : null;
   const periodEnd = item?.current_period_end ?? sub.current_period_end;
   db.prepare(`UPDATE businesses SET stripe_subscription_id = ?, subscription_status = ?, current_period_end = ?,
               cancel_at_period_end = ?, plan = COALESCE(?, plan) WHERE id = ?`).run(
