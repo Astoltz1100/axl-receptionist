@@ -11,15 +11,17 @@ export const DEMO_MODE =
 
 const client = DEMO_MODE ? null : new Anthropic();
 
-/** One Claude request with server-side refusal fallback enabled. */
+// Netlify AI Gateway (and other proxies) set ANTHROPIC_BASE_URL and do not pass beta
+// headers through, so the server-side refusal fallback is only used when talking to the
+// Claude API directly.
+const VIA_GATEWAY = Boolean(process.env.ANTHROPIC_BASE_URL || process.env.NETLIFY_AI_GATEWAY_BASE_URL);
+
+/** One Claude request. Uses the server-side refusal fallback when calling the API directly. */
 async function claude(params) {
-  const response = await client.beta.messages.create({
-    model: MODEL,
-    max_tokens: 16000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    ...params,
-  });
+  const request = { model: MODEL, max_tokens: 16000, ...params };
+  const response = VIA_GATEWAY
+    ? await client.messages.create(request)
+    : await client.beta.messages.create({ ...request, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" });
   if (response.stop_reason === "refusal") {
     throw new Error("The AI declined this request.");
   }
