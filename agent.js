@@ -6,20 +6,23 @@ const MODEL = process.env.CLAUDE_MODEL || "claude-opus-5-5";
 
 // Demo mode: when no API credentials are configured, a simple scripted agent stands in
 // so the whole app can be tried end to end. Set ANTHROPIC_API_KEY to use Claude.
-export const DEMO_MODE =
+// Checked on each request: Netlify AI Gateway adds its credentials at request time.
+export const isDemoMode = () =>
   process.env.AI_DEMO_MODE === "1" || !(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
 
-const client = DEMO_MODE ? null : new Anthropic();
+let anthropic = null;
+const getClient = () => (anthropic ??= new Anthropic());
 
 // Netlify AI Gateway (and other proxies) set ANTHROPIC_BASE_URL and do not pass beta
 // headers through, so the server-side refusal fallback is only used when talking to the
 // Claude API directly.
-const VIA_GATEWAY = Boolean(process.env.ANTHROPIC_BASE_URL || process.env.NETLIFY_AI_GATEWAY_BASE_URL);
+const viaGateway = () => Boolean(process.env.ANTHROPIC_BASE_URL);
 
 /** One Claude request. Uses the server-side refusal fallback when calling the API directly. */
 async function claude(params) {
   const request = { model: MODEL, max_tokens: 16000, ...params };
-  const response = VIA_GATEWAY
+  const client = getClient();
+  const response = viaGateway()
     ? await client.messages.create(request)
     : await client.beta.messages.create({ ...request, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" });
   if (response.stop_reason === "refusal") {
@@ -183,7 +186,7 @@ export async function callTurn(business, call, userText) {
 
   let reply;
   let messages;
-  if (DEMO_MODE) {
+  if (isDemoMode()) {
     const out = await demoCallTurn(business, call, userText, state);
     reply = out.reply;
     messages = out.messages;
@@ -231,7 +234,7 @@ export async function finalizeCall(business, callId) {
   if (!call || call.status === "completed") return;
   const transcript = JSON.parse(call.transcript);
   let summary = "Caller hung up.";
-  if (!DEMO_MODE && transcript.length > 1) {
+  if (!isDemoMode() && transcript.length > 1) {
     try {
       const r = await claude({
         output_config: { effort: "low" },
@@ -252,7 +255,7 @@ export async function finalizeCall(business, callId) {
 export async function draftFollowUp(business, lead) {
   const history = await db.prepare("SELECT channel, message, created_at FROM follow_ups WHERE lead_id = ? ORDER BY id").all(lead.id);
   const channel = "sms";
-  if (DEMO_MODE) {
+  if (isDemoMode()) {
     const first = lead.name.split(" ")[0];
     const opener = history.length ? `just checking back in` : `thanks for reaching out to ${business.name}`;
     return {
@@ -282,7 +285,7 @@ ${history.map((h) => `- [${h.created_at}] ${h.message}`).join("\n") || "none"}`,
 // ---------------------------------------------------------------- monthly report
 
 export async function writeReportNarrative(business, month, stats) {
-  if (DEMO_MODE) {
+  if (isDemoMode()) {
     const s = stats;
     const monthLabel = new Date(month + "-15T12:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
     return `## Summary

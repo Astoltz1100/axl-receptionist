@@ -5,7 +5,7 @@ import { db, getBusiness } from "./db.js";
 import { registerAuthRoutes, requireAuth } from "./auth.js";
 import { registerOwnerRoutes, isOwner } from "./owner.js";
 import { PLANS, getPlan } from "./plans.js";
-import { callTurn, finalizeCall, draftFollowUp, writeReportNarrative, upsertLead, DEMO_MODE } from "./agent.js";
+import { callTurn, finalizeCall, draftFollowUp, writeReportNarrative, upsertLead, isDemoMode } from "./agent.js";
 import { freeSlots, nextFreeSlots, isSlotFree, createBooking, nowLocal, addMinutes } from "./scheduling.js";
 import { computeStats } from "./reports.js";
 import { BILLING_ENABLED, billingInfo, hasActiveSubscription, registerBillingWebhook, registerBillingRoutes, requireSubscription } from "./billing.js";
@@ -41,7 +41,7 @@ async function phoneCallsThisMonth(business) {
 app.get("/api/me", requireAuth, async (req, res) => {
   const owner = isOwner(req.user);
   res.json({ user: { ...req.user, isOwner: owner }, business: { ...req.business, hours: JSON.parse(req.business.hours) },
-    demoMode: owner && DEMO_MODE, // only the owner needs to know the AI key is missing
+    demoMode: owner && isDemoMode(), // only the owner needs to know the AI key is missing
     plan: getPlan(req.business.plan), usage: { calls: await phoneCallsThisMonth(req.business) }, billing: billingInfo(req.business),
     texting: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && req.business.twilio_number) });
 });
@@ -426,4 +426,4 @@ app.use((err, req, res, _next) => {
   res.status(500).json({ error: IS_HOSTED ? "Something went wrong. Please try again." : (err.message || "Something went wrong.") });
 });
 
-export { app, DEMO_MODE };
+export { app, isDemoMode };
